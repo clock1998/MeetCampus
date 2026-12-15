@@ -67,6 +67,8 @@ builder.Services.AddScoped<ScoringInputService>();
 builder.Services.AddScoped<MatchEligibilityService>();
 builder.Services.AddScoped<MatchEvaluationService>();
 builder.Services.AddScoped<CandidateScreeningService>();
+builder.Services.AddScoped<RecommendationBatchService>();
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IValidator<string>, QuestionnaireCultureValidator>();
 builder.Services.AddScoped<IValidator<SubmitQuestionnaireResponseRequest>, SubmitQuestionnaireResponseRequestValidator>();
 builder.Services.AddScoped<IValidator<QuestionnaireAnswerValidationContext>, QuestionnaireAnswerValidator>();

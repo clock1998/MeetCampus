@@ -94,9 +94,8 @@ predictable schedule.
 
 Initial configurable defaults: - New recommendations: 5 per user per
 week. - Maximum unseen recommendations: 10. - Refresh cadence: weekly. -
-Recently passed profiles: suppress for 90 days by default. - Batch size,
-refresh cadence, and suppression period must be configuration values,
-not hard-coded constants.
+Passed profiles are never recommended again to that viewer. - Batch size
+and refresh cadence must be configuration values, not hard-coded constants.
 
 Each recommendation should display: - Profile information the candidate
 has chosen to share. - Compatible connection intents. - A qualitative
@@ -774,7 +773,6 @@ matching:
   system_batch_size: 5
   max_unseen_recommendations: 10
   refresh_period: weekly
-  passed_profile_suppression_days: 90
   weights:
     interests: 0.25
     values: 0.30

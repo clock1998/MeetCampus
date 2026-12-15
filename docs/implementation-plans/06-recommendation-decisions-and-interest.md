@@ -11,7 +11,7 @@ Present finite recommendations in the Blazor client and capture server-authorize
 2. Build a routed, authorized recommendation page that displays the finite current set rather than an endless/swipe interface.
 3. Render a qualitative compatibility band, evidence coverage, two or three grounded commonalities, and an optional supported conversation starter.
 4. Add accessible pass, save, interest, block, and report entry points. Persist decision changes server-side against the viewer’s batch item.
-5. On pass, apply configured suppression and remove/mark the item appropriately without disclosing the candidate’s later state.
+5. On pass, retain the passed decision so that candidate is never recommended again to the viewer, without disclosing the candidate’s later state. Acquire the same per-viewer lock used by batch creation when changing decisions, so a pass cannot race with batch persistence.
 6. On interest, validate that the viewer and candidate remain eligible, in the recommendation relationship, and intent-compatible before creating/updating pending contact state.
 
 ## Privacy and UX rules

@@ -9,6 +9,7 @@ using MeetCampus.Data.Safety;
 using MeetCampus.Data.User;
 using MeetCampus.Features.Account.Services;
 using MeetCampus.Features.Matching.Services;
+using MeetCampus.Features.Recommendations.Models;
 using MeetCampus.Features.Recommendations.Services;
 using MeetCampus.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.Identity;
@@ -59,7 +60,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
     }
 
     [Fact]
-    public async Task WhenCandidateHasExistingItemsThenOnlyExpiredPassIsEligibleToBeScreenedAgain()
+    public async Task WhenCandidateHasExistingUnseenSavedOrPassedItemsThenCandidateIsExcluded()
     {
         using var services = await CreateServicesAsync();
         await using var scope = services.CreateAsyncScope();
@@ -95,6 +96,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
             {
                 Id = Guid.NewGuid(),
                 CandidateUserId = candidate.Id,
+                SortOrder = batch.Items.Count,
                 Decision = decision,
                 DecidedAt = decidedAt,
                 CompatibilityScore = 100m,
@@ -107,7 +109,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         var result = await CreateScreeningService(scope.ServiceProvider).ScreenAsync(viewer, TestContext.Current.CancellationToken);
 
         Assert.True(result.ViewerIsEligible);
-        Assert.Equal([candidates[3].User.Id], result.Candidates.Select(candidate => candidate.CandidateUserId));
+        Assert.Empty(result.Candidates);
     }
 
     [Fact]
@@ -143,6 +145,257 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         Assert.Empty(ineligibleResult.Candidates);
     }
 
+    [Fact]
+    public async Task WhenCreatingBatchThenAllUnseenItemsCountTowardCapacityAndSavedItemsDoNot()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (validUnseen, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (blockedUnseen, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (saved, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (newCandidate, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (anotherCandidate, _) = await CreateUserAsync(scope.ServiceProvider);
+        foreach (var user in new[] { viewer, validUnseen, blockedUnseen, saved, newCandidate, anotherCandidate })
+            AddAnswer(db, user, question, "yes");
+        db.UserBlocks.Add(new UserBlock { Id = Guid.NewGuid(), BlockerUserId = blockedUnseen.Id, BlockedUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow });
+        var oldBatch = new RecommendationBatch
+        {
+            Id = Guid.NewGuid(), ViewerUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+            BatchDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1))
+        };
+        oldBatch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = validUnseen.Id, SortOrder = 0, Decision = RecommendationDecision.Unseen });
+        oldBatch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = blockedUnseen.Id, SortOrder = 1, Decision = RecommendationDecision.Unseen });
+        oldBatch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = saved.Id, SortOrder = 2, Decision = RecommendationDecision.Saved });
+        db.RecommendationBatches.Add(oldBatch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var result = await CreateBatchService(scope.ServiceProvider, 2, 3).CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken);
+        db.ChangeTracker.Clear();
+
+        Assert.Equal(BatchCreationStatus.Created, result);
+        var batches = await db.RecommendationBatches.Include(batch => batch.Items).ThenInclude(item => item.ExplanationCategories)
+            .OrderBy(batch => batch.BatchDate).ToListAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(2, batches.Count);
+        Assert.Equal(new[] { validUnseen.Id, blockedUnseen.Id, saved.Id }.Order(), batches[0].Items.Select(item => item.CandidateUserId).Order());
+        var added = Assert.Single(batches[1].Items);
+        Assert.Equal((new[] { newCandidate.Id, anotherCandidate.Id }.Min(), 0, RecommendationDecision.Unseen, 100m, 1m),
+            (added.CandidateUserId, added.SortOrder, added.Decision, added.CompatibilityScore, added.EvidenceCoverage));
+        Assert.Equal(question.CategoryId, Assert.Single(added.ExplanationCategories).QuestionCategoryId);
+    }
+
+    [Fact]
+    public async Task WhenConcurrentRunsCreateSameDayThenOnlyOneBatchIsStoredAndDailyLimitIsRespected()
+    {
+        using var services = await CreateServicesAsync();
+        await using var setup = services.CreateAsyncScope();
+        var db = setup.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(setup.ServiceProvider);
+        var (first, _) = await CreateUserAsync(setup.ServiceProvider, Guid.Parse("90000000-0000-0000-0000-000000000001"));
+        var (second, _) = await CreateUserAsync(setup.ServiceProvider, Guid.Parse("90000000-0000-0000-0000-000000000002"));
+        var (third, _) = await CreateUserAsync(setup.ServiceProvider, Guid.Parse("90000000-0000-0000-0000-000000000003"));
+        foreach (var user in new[] { viewer, first, second, third })
+            AddAnswer(db, user, question, "yes");
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await using var firstScope = services.CreateAsyncScope();
+        await using var secondScope = services.CreateAsyncScope();
+
+        var results = await Task.WhenAll(
+            CreateBatchService(firstScope.ServiceProvider, 2, 3).CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken),
+            CreateBatchService(secondScope.ServiceProvider, 2, 3).CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken));
+
+        Assert.Equal(new[] { BatchCreationStatus.Created, BatchCreationStatus.AlreadyExists }.Order(), results.Order());
+        var batch = await db.RecommendationBatches.AsNoTracking().Include(item => item.Items)
+            .SingleAsync(item => item.ViewerUserId == viewer.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(DateOnly.FromDateTime(DateTime.UtcNow), batch.BatchDate);
+        Assert.Equal(new[] { first.Id, second.Id }, batch.Items.OrderBy(item => item.SortOrder).Select(item => item.CandidateUserId));
+        Assert.Equal(new[] { 0, 1 }, batch.Items.OrderBy(item => item.SortOrder).Select(item => item.SortOrder));
+    }
+
+    [Fact]
+    public async Task WhenNoCandidatesQualifyThenEmptyBatchIsStoredOnlyOnce()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        AddAnswer(db, viewer, question, "yes");
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var service = CreateBatchService(scope.ServiceProvider, 2, 2);
+
+        var first = await service.CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken);
+        var second = await service.CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken);
+
+        Assert.Equal(BatchCreationStatus.Created, first);
+        Assert.Equal(BatchCreationStatus.AlreadyExists, second);
+        var batch = await db.RecommendationBatches.Include(item => item.Items).SingleAsync(TestContext.Current.CancellationToken);
+        Assert.Empty(batch.Items);
+    }
+
+    [Fact]
+    public async Task WhenUnseenCapacityIsFullThenEmptyBatchIsStoredForEachUtcDay()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (unseen, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (candidate, _) = await CreateUserAsync(scope.ServiceProvider);
+        foreach (var user in new[] { viewer, unseen, candidate })
+            AddAnswer(db, user, question, "yes");
+        var clock = new FixedTimeProvider(new DateTimeOffset(2026, 11, 18, 23, 59, 59, TimeSpan.Zero));
+        var oldBatch = new RecommendationBatch
+        {
+            Id = Guid.NewGuid(), ViewerUserId = viewer.Id, CreatedAt = clock.UtcNow.AddDays(-1),
+            BatchDate = DateOnly.FromDateTime(clock.UtcNow.UtcDateTime.AddDays(-1))
+        };
+        oldBatch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = unseen.Id, Decision = RecommendationDecision.Unseen });
+        db.RecommendationBatches.Add(oldBatch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var service = CreateBatchService(scope.ServiceProvider, 1, 1, clock);
+
+        Assert.Equal(BatchCreationStatus.Created, await service.CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken));
+        clock.UtcNow = clock.UtcNow.AddSeconds(1);
+        Assert.Equal(BatchCreationStatus.Created, await service.CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken));
+
+        var batches = await db.RecommendationBatches.AsNoTracking().Include(batch => batch.Items)
+            .OrderBy(batch => batch.BatchDate).ToListAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(3, batches.Count);
+        Assert.Equal(new DateOnly(2026, 11, 18), batches[1].BatchDate);
+        Assert.Equal(new DateOnly(2026, 11, 19), batches[2].BatchDate);
+        Assert.Empty(batches[1].Items);
+        Assert.Empty(batches[2].Items);
+        Assert.Equal(unseen.Id, Assert.Single(batches[0].Items).CandidateUserId);
+    }
+
+    [Fact]
+    public async Task WhenViewerIsIneligibleThenExistingUnseenItemsAreRetainedAndNoBatchIsCreated()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (candidate, _) = await CreateUserAsync(scope.ServiceProvider);
+        var oldBatch = new RecommendationBatch
+        {
+            Id = Guid.NewGuid(), ViewerUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+            BatchDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1))
+        };
+        oldBatch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = candidate.Id, Decision = RecommendationDecision.Unseen });
+        db.RecommendationBatches.Add(oldBatch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var result = await CreateBatchService(scope.ServiceProvider, 2, 2).CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken);
+
+        Assert.Equal(BatchCreationStatus.ViewerIneligible, result);
+        Assert.Equal(1, await db.RecommendationBatches.CountAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(1, await db.RecommendationItems.CountAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task WhenCandidatesChangeAfterScreeningThenTheyAreRecheckedBeforePersistence()
+    {
+        using var services = await CreateServicesAsync();
+        await using var setup = services.CreateAsyncScope();
+        var db = setup.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(setup.ServiceProvider);
+        var (changed, _) = await CreateUserAsync(setup.ServiceProvider);
+        var (blocked, _) = await CreateUserAsync(setup.ServiceProvider);
+        var (passed, _) = await CreateUserAsync(setup.ServiceProvider);
+        var (unchanged, _) = await CreateUserAsync(setup.ServiceProvider);
+        foreach (var user in new[] { viewer, changed, blocked, passed, unchanged })
+            AddAnswer(db, user, question, "yes");
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        await using var lockConnection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await lockConnection.OpenAsync(TestContext.Current.CancellationToken);
+        await using var lockTransaction = await lockConnection.BeginTransactionAsync(TestContext.Current.CancellationToken);
+        await using var lockCommand = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@key, 0))", lockConnection, lockTransaction);
+        lockCommand.Parameters.AddWithValue("key", $"MeetCampus:recommendations:{viewer.Id:D}");
+        await lockCommand.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        await using var generationScope = services.CreateAsyncScope();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var generation = CreateBatchService(generationScope.ServiceProvider, 3, 3).CreateDailyBatchAsync(viewer, timeout.Token);
+
+        await using var monitorConnection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await monitorConnection.OpenAsync(timeout.Token);
+        await using var waitingCommand = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%pg_advisory_xact_lock%')", monitorConnection);
+        while (!(bool)(await waitingCommand.ExecuteScalarAsync(timeout.Token))!)
+            await Task.Delay(50, timeout.Token);
+
+        var changedAnswer = await db.UserAnswers.SingleAsync(answer => answer.ApplicationUserId == changed.Id, timeout.Token);
+        changedAnswer.QuestionOptionId = question.Options.Single(option => option.OptionCode == "no").Id;
+        db.UserBlocks.Add(new UserBlock { Id = Guid.NewGuid(), BlockerUserId = blocked.Id, BlockedUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow });
+        var previousBatch = new RecommendationBatch
+        {
+            Id = Guid.NewGuid(), ViewerUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+            BatchDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1))
+        };
+        previousBatch.Items.Add(new RecommendationItem
+        {
+            Id = Guid.NewGuid(), CandidateUserId = passed.Id, Decision = RecommendationDecision.Passed,
+            DecidedAt = DateTimeOffset.UtcNow
+        });
+        db.RecommendationBatches.Add(previousBatch);
+        await db.SaveChangesAsync(timeout.Token);
+        await lockTransaction.CommitAsync(timeout.Token);
+
+        Assert.Equal(BatchCreationStatus.Created, await generation);
+        var batch = await db.RecommendationBatches.AsNoTracking().Include(item => item.Items)
+            .SingleAsync(item => item.ViewerUserId == viewer.Id && item.Id != previousBatch.Id, timeout.Token);
+        Assert.Equal(unchanged.Id, Assert.Single(batch.Items).CandidateUserId);
+    }
+
+    [Fact]
+    public async Task WhenWriteFailsThenNoPartialBatchIsStoredAndAnotherRunCanRetry()
+    {
+        using var services = await CreateServicesAsync();
+        await using var setup = services.CreateAsyncScope();
+        var db = setup.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(setup.ServiceProvider);
+        var (blocked, _) = await CreateUserAsync(setup.ServiceProvider);
+        AddAnswer(db, viewer, question, "yes");
+        AddAnswer(db, blocked, question, "yes");
+        db.UserBlocks.Add(new UserBlock { Id = Guid.NewGuid(), BlockerUserId = blocked.Id, BlockedUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow });
+        var oldBatch = new RecommendationBatch
+        {
+            Id = Guid.NewGuid(), ViewerUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow.AddDays(-1),
+            BatchDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1))
+        };
+        oldBatch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = blocked.Id, Decision = RecommendationDecision.Unseen });
+        db.RecommendationBatches.Add(oldBatch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await db.Database.ExecuteSqlRawAsync("CREATE FUNCTION reject_batch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test batch failure'; END; $$; CREATE TRIGGER reject_batch BEFORE INSERT ON \"RecommendationBatches\" FOR EACH ROW EXECUTE FUNCTION reject_batch();", TestContext.Current.CancellationToken);
+        await using var failedScope = services.CreateAsyncScope();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => CreateBatchService(failedScope.ServiceProvider, 2, 2)
+            .CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken));
+
+        Assert.Equal(1, await db.RecommendationItems.CountAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(1, await db.RecommendationBatches.CountAsync(TestContext.Current.CancellationToken));
+        await db.Database.ExecuteSqlRawAsync("DROP TRIGGER reject_batch ON \"RecommendationBatches\"; DROP FUNCTION reject_batch();", TestContext.Current.CancellationToken);
+        await using var retryScope = services.CreateAsyncScope();
+        var retry = await CreateBatchService(retryScope.ServiceProvider, 2, 2).CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.Equal(BatchCreationStatus.Created, retry);
+        Assert.Equal(1, await db.RecommendationItems.CountAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(2, await db.RecommendationBatches.CountAsync(TestContext.Current.CancellationToken));
+    }
+
+    private static RecommendationBatchService CreateBatchService(IServiceProvider services, int dailyLimit, int unseenLimit, TimeProvider? timeProvider = null)
+    {
+        var db = services.GetRequiredService<ApplicationDbContext>();
+        var account = new AccountEligibilityService(db, services.GetRequiredService<UserManager<ApplicationUser>>(), Options.Create(new ContactOptions()));
+        var eligibility = new MatchEligibilityService(db, account);
+        var input = new ScoringInputService(db);
+        var options = Options.Create(new MatchingOptions { NewRecommendationsPerUserPerDay = dailyLimit, MaxUnseenRecommendations = unseenLimit });
+        var evaluator = new MatchEvaluationService(eligibility, input);
+        var clock = timeProvider ?? TimeProvider.System;
+        var screening = new CandidateScreeningService(db, account, evaluator, input, options, NullLogger<CandidateScreeningService>.Instance);
+        return new RecommendationBatchService(db, screening, account, eligibility, input, options, clock);
+    }
+
     private async Task<ServiceProvider> CreateServicesAsync()
     {
         var databaseName = $"screening_{Guid.NewGuid():N}";
@@ -170,6 +423,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
             db,
             account,
             evaluator,
+            new ScoringInputService(db),
             Options.Create(new MatchingOptions { MinimumCompatibilityScore = 100 }),
             NullLogger<CandidateScreeningService>.Instance);
     }

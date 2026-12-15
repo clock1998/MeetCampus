@@ -173,7 +173,7 @@ Initial configurable defaults:
 - 3 new recommendations per user per day.
 - 9 maximum unseen recommendations.
 - Daily refresh cadence.
-- Ninety-day suppression after a pass.
+- Passed candidates are never recommended again to the viewer.
 - Thirty-point minimum compatibility score for inclusion.
 
 A candidate must pass all eligibility, intent, hard-constraint, block, and moderation checks before inclusion.
@@ -356,7 +356,6 @@ matching:
   new_recommendations_per_user_per_day: 3
   max_unseen_recommendations: 9
   refresh_period: daily
-  passed_profile_suppression_days: 90
   minimum_compatibility_score: 30
   use_popularity_signals: false
   display_exact_score: false

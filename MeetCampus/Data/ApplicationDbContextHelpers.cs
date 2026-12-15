@@ -270,6 +270,7 @@ namespace MeetCampus.Data
                     .HasForeignKey(item => item.RecommendationBatchId)
                     .OnDelete(DeleteBehavior.Cascade);
                 entity.HasIndex(item => new { item.RecommendationBatchId, item.CandidateUserId }).IsUnique();
+                entity.HasIndex(item => new { item.RecommendationBatchId, item.SortOrder }).IsUnique();
                 entity.HasIndex(item => new { item.CandidateUserId, item.Decision });
             });
 

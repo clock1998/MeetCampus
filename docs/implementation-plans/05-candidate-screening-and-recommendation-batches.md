@@ -4,15 +4,15 @@
 Generate a small daily set of recommendations for eligible members, then provide a safe API for retrieving it. Safety and account eligibility take priority over compatibility.
 
 ## Current state
-- Phase 4 provides account and pair eligibility, compatibility evaluation, scoring, and generic category explanations. These are not yet connected to a recommendation generator or list API.
+- Phase 4 account and pair eligibility, compatibility evaluation, scoring, and generic explanations are connected to a server-side screening and batch creation service. A worker and list API are not yet implemented.
 - All questionnaire questions are required. Missing, invalid, or outdated answers prevent scoring; an unavailable score is not a match.
-- `RecommendationBatch` and `RecommendationItem` exist, including a unique viewer/date index and selected score, coverage, decision, and ordered explanation-category references.
+- `RecommendationBatch` and `RecommendationItem` include a unique viewer/date index and selected score, coverage, decision, item ordering, and ordered explanation-category references. Item ordering needs a user-managed migration.
 - The recommendation API currently only reports availability. There is no batch worker, list endpoint, or decision flow yet.
 - Phase 4 rejected scoring versions and evaluation history. Follow that later decision rather than older conflicting versioning requirements in `mvp-spec.md`.
 - The user manages EF migrations. Verify the existing model's migration status before testing; do not generate or edit migration files unless explicitly requested.
 
 ## MVP decisions
-- Use existing configuration: by default, up to **3 new recommendations per viewer per UTC day**, **9 unseen** at most, minimum compatibility score **30**, and **90 days** of pass suppression. Read settings rather than hardcoding defaults.
+- Use existing configuration: by default, up to **3 new recommendations per viewer per UTC day**, **9 unseen** at most, and minimum compatibility score **30**. Read settings rather than hardcoding defaults. A passed candidate is excluded permanently for that viewer.
 - Keep unseen recommendations until decided or removed because they become ineligible. For this plan, saved items do not count as unseen.
 - Sort by unrounded compatibility score descending, then candidate ID ascending in a documented consistent order. Do not use a seed or popularity and activity signals.
 - Exclude a candidate when **any contact request exists in either direction**, regardless of state. This includes pending, accepted, expired, cancelled, and blocked states and can prevent future rematching indefinitely. Independently enforce blocks in both directions.
@@ -24,10 +24,10 @@ Generate a small daily set of recommendations for eligible members, then provide
 
 **Outcome:** Only pairs passing hard restrictions are evaluated for scoring.
 
-1. Add a server-side recommendations service under `MeetCampus/Features/Recommendations/Services/`. Start with a simple read-only query that excludes the viewer, contact history, existing unseen or saved items, and passed items still in their suppression period.
+1. Add a server-side recommendations service under `MeetCampus/Features/Recommendations/Services/`. Start with a simple read-only query that excludes the viewer, contact history, existing unseen or saved items, and passed items.
 2. Check the viewer with `AccountEligibilityService`. Skip an ineligible viewer, including one with incomplete or outdated answers. Do not create a batch until the viewer is eligible for that run.
 3. Reuse existing pair eligibility and evaluation services for account, moderation, bidirectional block, intent, and answer rules. Unknown intent rules remain a configuration error, not permission to match.
-4. Exclude an existing `Passed` item while `DecidedAt + PassedProfileSuppressionDays` is in the future. If a passed item has no decision time, fail closed for that candidate and log a non-sensitive warning. Phase 6 owns writing pass decisions and timestamps.
+4. Exclude an existing `Passed` item permanently, regardless of its decision time. Phase 6 owns writing pass decisions and timestamps.
 5. Exclude candidates with a contact request in either direction in any state; also check blocks independently.
 6. Skip ineligible, incomplete-answer, and unavailable-score results. Do not disclose candidate-specific reasons or prompt the viewer to update another member's answers.
 7. Include only completed evaluations at or above `MinimumCompatibilityScore`. Keep exact scores, category scores, answers, and detailed candidate eligibility failures on the server.
@@ -36,8 +36,12 @@ Generate a small daily set of recommendations for eligible members, then provide
 
 **Outcome:** A completed run respects the daily and unseen limits, including concurrent runs.
 
-1. Generate a batch per eligible viewer and UTC date. Count existing unseen items across batches after cleaning up newly invalid unseen items. Add at most the smaller of the daily limit and remaining unseen capacity; if capacity is zero, save an empty completed batch.
-2. Recheck pair eligibility, blocks, contact history, suppression, and current answers immediately before persistence. Recheck again when serving a recommendation or processing a later decision, since state can change afterward.
+**Implementation notes:** `RecommendationBatchService` scores before acquiring a transaction-scoped PostgreSQL advisory lock keyed by viewer. It counts all existing unseen items, including those that may have become ineligible; saved items do not count. Batch creation does not remove existing items, so ineligible unseen items can consume capacity until a separate cleanup is implemented. Any future unseen-item cleanup must acquire the same lock before changing the unseen set. Before saving, it rechecks eligibility and contact history and compares the current scoring inputs with an in-memory fingerprint from screening; changed inputs are skipped rather than saving a stale score. Candidates are ordered by unrounded score descending, then by the .NET `Guid` ascending comparison.
+
+**User-managed migration required:** `RecommendationItem.SortOrder` and its unique `(RecommendationBatchId, SortOrder)` index are not in the existing migration snapshot. A migration must add the column, backfill distinct order values within each existing batch before creating the unique index, and then apply the index. Existing items can be backfilled by stored score descending and candidate ID ascending; that cannot recover distinctions lost when earlier scores were persisted. The migration consistency test will fail until the migration is created and applied. Tests using `EnsureCreated` exercise the current model but do not validate that migration.
+
+1. Generate a batch per eligible viewer and UTC date. Count existing unseen items across batches without removing newly invalid items. Add at most the smaller of the daily limit and remaining unseen capacity; if capacity is zero, save an empty completed batch.
+2. Recheck pair eligibility, blocks, contact history, existing unseen, saved or passed items, and current answers immediately before persistence. Recheck again when serving a recommendation or processing a later decision, since state can change afterward.
 3. Sort eligible results by score descending and candidate ID ascending. Persist the chosen order explicitly if the existing model cannot preserve it. Do not promise to reproduce old results after answers, categories, or scoring code change.
 4. Persist the batch timestamp, UTC date, viewer ID, and each selected candidate ID, score, coverage, unseen decision, and ordered qualifying category IDs. Do not persist individual answers, every evaluated pair, category scores, rule versions, or a seed. Resolve category names from current records; omit deleted categories.
 5. Use a short PostgreSQL-coordinated per-viewer transaction when counting unseen items and writing the batch. Batch creation and unseen cleanup must use the same coordination. Keep the unique viewer/date constraint as the final idempotency guard and handle competing inserts. Score outside the transaction; revalidate selected candidates and capacity before committing.
@@ -64,8 +68,8 @@ Generate a small daily set of recommendations for eligible members, then provide
 6. Keep the API finite and viewer-scoped. Phase 6 owns the typed WASM recommendation client, recommendation page, and pass/save/interest operations.
 
 ## Tests and exit criteria
-- Unit tests cover score threshold boundaries, candidate-ID tie ordering, empty results, suppression boundaries, and all contact states in both directions.
-- PostgreSQL Testcontainers integration tests cover viewer/candidate eligibility, missing and outdated answers, bidirectional blocks, intent mismatch, moderation, recipient capacity, contact history, existing unseen/saved items, pass suppression, and score threshold.
+- Unit tests cover score threshold boundaries, candidate-ID tie ordering, empty results, permanent pass exclusion, and all contact states in both directions.
+- PostgreSQL Testcontainers integration tests cover viewer/candidate eligibility, missing and outdated answers, bidirectional blocks, intent mismatch, moderation, recipient capacity, contact history, existing unseen/saved/passed items, and score threshold.
 - Test daily and unseen limits, saved-item exclusion from the unseen count, empty batches, UTC rollover, restart catch-up, retries after failures, and two concurrent workers. Verify a failed transaction cannot leave a partial batch.
 - Test that stale or blocked unseen items are removed from the unseen set, unsafe saved items are hidden, and an ineligible viewer does not lose all items. Test rechecks before persistence and retrieval.
 - API tests verify authentication, viewer ownership, safe empty/ineligible responses, and no leakage of emails, private answers, exact scores, sensitive failure reasons, storage keys, or another viewer's items. Test authorized image access if included.
@@ -73,5 +77,4 @@ Generate a small daily set of recommendations for eligible members, then provide
 
 ## Open implementation decisions
 - Choose the exact minimal card fields and localization before defining the response. Do not infer a public display name from an email address.
-- Choose how a removed unseen item is represented in storage, such as deletion or a non-unseen state, without recording a false pass. Clarify whether the same candidate can later be recommended again after becoming eligible. Any schema change needs a user-managed migration.
 - Decide the scheduler retry interval, bounded work size, and endpoint rate limit before implementing those pieces. These are operational settings, not ranking signals.
