@@ -61,8 +61,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                 .WithMany()
                 .HasForeignKey(passkey => passkey.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
-            entity.OwnsOne(passkey => passkey.Data, owned =>
-                owned.ToJson("Data").HasColumnType("jsonb"));
+            entity.ComplexProperty(passkey => passkey.Data, data =>
+                data.ToJson("Data").HasColumnType("jsonb"));
         });
 
         builder.Entity<ApplicationUser>()
