@@ -69,6 +69,7 @@ builder.Services.AddScoped<MatchEvaluationService>();
 builder.Services.AddScoped<CandidateScreeningService>();
 builder.Services.AddScoped<RecommendationBatchService>();
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddHostedService<RecommendationBatchWorker>();
 builder.Services.AddScoped<IValidator<string>, QuestionnaireCultureValidator>();
 builder.Services.AddScoped<IValidator<SubmitQuestionnaireResponseRequest>, SubmitQuestionnaireResponseRequestValidator>();
 builder.Services.AddScoped<IValidator<QuestionnaireAnswerValidationContext>, QuestionnaireAnswerValidator>();
@@ -119,7 +120,7 @@ app.UseSerilogRequestLogging();
 app.UseRateLimiter();
 if (app.Environment.IsDevelopment())
 {
-    app.UseWebAssemblyDebugging();
+
 }
 else
 {

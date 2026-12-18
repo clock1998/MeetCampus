@@ -349,6 +349,43 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
     }
 
     [Fact]
+    public async Task WhenWorkerStartsThenItCreatesBatchesForEligibleViewersOnly()
+    {
+        using var services = await CreateServicesAsync();
+        await using var setup = services.CreateAsyncScope();
+        var db = setup.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (eligibleViewer, question) = await CreateUserAsync(setup.ServiceProvider);
+        var (ineligibleViewer, _) = await CreateUserAsync(setup.ServiceProvider);
+        AddAnswer(db, eligibleViewer, question, "yes");
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var worker = new RecommendationBatchWorker(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new MatchingOptions { WorkerRetryIntervalMinutes = 1 }),
+            TimeProvider.System,
+            services.GetRequiredService<Microsoft.Extensions.Logging.ILogger<RecommendationBatchWorker>>());
+
+        await worker.StartAsync(TestContext.Current.CancellationToken);
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, TestContext.Current.CancellationToken);
+            while (!await db.RecommendationBatches.AsNoTracking()
+                .AnyAsync(batch => batch.ViewerUserId == eligibleViewer.Id, cancellation.Token))
+                await Task.Delay(TimeSpan.FromMilliseconds(100), cancellation.Token);
+
+            Assert.Equal(0, await db.RecommendationBatches.AsNoTracking()
+                .CountAsync(batch => batch.ViewerUserId == ineligibleViewer.Id, cancellation.Token));
+            var batch = await db.RecommendationBatches.AsNoTracking().Include(item => item.Items)
+                .SingleAsync(item => item.ViewerUserId == eligibleViewer.Id, cancellation.Token);
+            Assert.Empty(batch.Items);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task WhenWriteFailsThenNoPartialBatchIsStoredAndAnotherRunCanRetry()
     {
         using var services = await CreateServicesAsync();
@@ -408,6 +445,15 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         services.AddLogging();
         services.AddDbContext<ApplicationDbContext>(options => options.UseNpgsql(connectionString));
         services.AddIdentityCore<ApplicationUser>().AddRoles<IdentityRole<Guid>>().AddEntityFrameworkStores<ApplicationDbContext>();
+        services.AddSingleton<IOptions<ContactOptions>>(Options.Create(new ContactOptions()));
+        services.AddSingleton<IOptions<MatchingOptions>>(Options.Create(new MatchingOptions()));
+        services.AddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddScoped<AccountEligibilityService>();
+        services.AddScoped<MatchEligibilityService>();
+        services.AddScoped<ScoringInputService>();
+        services.AddScoped<MatchEvaluationService>();
+        services.AddScoped<CandidateScreeningService>();
+        services.AddScoped<RecommendationBatchService>();
         var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);

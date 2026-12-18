@@ -7,6 +7,7 @@ public sealed class MatchingOptions : IValidatableObject
     public int NewRecommendationsPerUserPerDay { get; set; } = 3;
     public int MaxUnseenRecommendations { get; set; } = 9;
     public string RefreshPeriod { get; set; } = "daily";
+    public int WorkerRetryIntervalMinutes { get; set; } = 5;
     public int MinimumCompatibilityScore { get; set; } = 30;
     public int AlgorithmVersion { get; set; } = 1;
     public int ScoringConfigurationVersion { get; set; } = 1;
@@ -20,6 +21,9 @@ public sealed class MatchingOptions : IValidatableObject
 
         if (!string.Equals(RefreshPeriod, "daily", StringComparison.OrdinalIgnoreCase))
             yield return new ValidationResult("The MVP recommendation refresh period must be daily.");
+
+        if (WorkerRetryIntervalMinutes is < 1 or > 60)
+            yield return new ValidationResult("The recommendation worker retry interval must be between 1 and 60 minutes.");
 
         if (MinimumCompatibilityScore is < 0 or > 100)
             yield return new ValidationResult("Minimum compatibility score must be between 0 and 100.");

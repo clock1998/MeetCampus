@@ -25,37 +25,36 @@ public sealed class RecommendationBatchService(
     public async Task<BatchCreationStatus> CreateDailyBatchAsync(ApplicationUser viewer, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(viewer);
+        if (viewer.Id == Guid.Empty)
+            throw new ArgumentException("A viewer ID is required.", nameof(viewer));
 
-        var currentViewer = await GetViewerAsync(viewer.Id, cancellationToken);
-        if (currentViewer is null)
-            return BatchCreationStatus.ViewerIneligible;
-
-        var screening = await screeningService.ScreenAsync(currentViewer, cancellationToken);
+        var viewerId = viewer.Id;
+        var screening = await screeningService.ScreenAsync(viewer, cancellationToken);
         if (!screening.ViewerIsEligible)
             return BatchCreationStatus.ViewerIneligible;
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
-        await LockViewerAsync(viewer.Id, cancellationToken);
+        await LockViewerAsync(viewerId, cancellationToken);
 
         var now = timeProvider.GetUtcNow();
         var batchDate = DateOnly.FromDateTime(now.UtcDateTime);
-        if (await BatchExistsAsync(viewer.Id, batchDate, cancellationToken))
+        if (await BatchExistsAsync(viewerId, batchDate, cancellationToken))
         {
             await transaction.CommitAsync(cancellationToken);
             return BatchCreationStatus.AlreadyExists;
         }
 
-        if (!await IsViewerEligibleAsync(viewer.Id, cancellationToken))
+        if (!await IsViewerEligibleAsync(viewerId, cancellationToken))
         {
             await transaction.CommitAsync(cancellationToken);
             return BatchCreationStatus.ViewerIneligible;
         }
 
-        var capacity = await GetAvailableCapacityAsync(viewer.Id, cancellationToken);
+        var capacity = await GetAvailableCapacityAsync(viewerId, cancellationToken);
         var batch = new RecommendationBatch
         {
             Id = Guid.NewGuid(),
-            ViewerUserId = viewer.Id,
+            ViewerUserId = viewerId,
             BatchDate = batchDate,
             CreatedAt = now
         };
@@ -63,7 +62,7 @@ public sealed class RecommendationBatchService(
         await AddEligibleCandidatesAsync(batch, screening.Candidates, capacity, cancellationToken);
 
         // TODO: Coordinate eligibility-changing writes with batch creation to prevent changes between this check and commit.
-        if (!await IsViewerEligibleAsync(viewer.Id, cancellationToken))
+        if (!await IsViewerEligibleAsync(viewerId, cancellationToken))
         {
             await transaction.RollbackAsync(cancellationToken);
             return BatchCreationStatus.ViewerIneligible;
@@ -85,12 +84,10 @@ public sealed class RecommendationBatchService(
         }
     }
 
-    private Task<ApplicationUser?> GetViewerAsync(Guid viewerId, CancellationToken cancellationToken) =>
-        dbContext.Users.AsNoTracking().SingleOrDefaultAsync(user => user.Id == viewerId, cancellationToken);
-
     private async Task<bool> IsViewerEligibleAsync(Guid viewerId, CancellationToken cancellationToken)
     {
-        var viewer = await GetViewerAsync(viewerId, cancellationToken);
+        var viewer = await dbContext.Users.AsNoTracking()
+            .SingleOrDefaultAsync(user => user.Id == viewerId, cancellationToken);
         return viewer is not null
             && (await accountEligibilityService.GetEligibilityAsync(viewer, cancellationToken)).IsEligibleForDiscoverability;
     }

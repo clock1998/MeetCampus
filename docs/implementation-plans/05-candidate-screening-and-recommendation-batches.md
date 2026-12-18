@@ -7,7 +7,7 @@ Generate a small daily set of recommendations for eligible members, then provide
 - Phase 4 account and pair eligibility, compatibility evaluation, scoring, and generic explanations are connected to a server-side screening and batch creation service. A worker and list API are not yet implemented.
 - All questionnaire questions are required. Missing, invalid, or outdated answers prevent scoring; an unavailable score is not a match.
 - `RecommendationBatch` and `RecommendationItem` include a unique viewer/date index and selected score, coverage, decision, item ordering, and ordered explanation-category references. Item ordering needs a user-managed migration.
-- The recommendation API currently only reports availability. There is no batch worker, list endpoint, or decision flow yet.
+- A sequential hosted worker scans opted-in active accounts at startup and retries missing daily batches on a configurable interval. The recommendation API still only reports availability; there is no list endpoint or decision flow yet.
 - Phase 4 rejected scoring versions and evaluation history. Follow that later decision rather than older conflicting versioning requirements in `mvp-spec.md`.
 - The user manages EF migrations. Verify the existing model's migration status before testing; do not generate or edit migration files unless explicitly requested.
 
@@ -50,6 +50,8 @@ Generate a small daily set of recommendations for eligible members, then provide
 ## Feature 3: Run the daily worker
 
 **Outcome:** Eligible members receive batches without opening the application.
+
+**Implementation notes:** `RecommendationBatchWorker` starts immediately, scans active opted-in accounts with no batch for the current UTC date, and loads their `ApplicationUser` records in one query. It processes each viewer sequentially in a separate DI scope, avoiding an extra initial user lookup per viewer. It retries failures and newly eligible accounts every five minutes by default (`Matching:WorkerRetryIntervalMinutes`, validated from 1 to 60), and schedules a scan at UTC day rollover. It logs aggregate counts and per-viewer failures without viewer identifiers. Empty batches count as completed attempts through the batch service's existing unique viewer/date guard.
 
 1. Register an in-process hosted service in `MeetCampus/Program.cs`. Create a DI scope for each processing unit; do not capture scoped EF services in the singleton worker.
 2. On startup and after each UTC day begins, process eligible viewers without a completed batch for that UTC date. Process sequentially or with a small fixed bound rather than starting an unbounded task per member.
