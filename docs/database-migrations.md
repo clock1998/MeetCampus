@@ -51,6 +51,23 @@ dotnet artifacts/admin-bootstrap/MeetCampus.AdminBootstrap.dll
 
 The command verifies there are no pending migrations and requires the `Administrator` role created by migrations. It creates a new confirmed administrator using `UserManager` and assigns the migration-managed role using `RoleManager`. A rerun for an existing administrator is a no-op; if the configured email belongs to a non-administrator, the command fails without elevating that account or changing its password. Normal web startup does not create or promote administrators.
 
+## Seed recommendation users for development
+
+This separate command creates two eligible users and three ineligible users (two opted out and one missing answers), as configured in `MeetCampus.AdminBootstrap/appsettings.Development.json`. Each account can sign in using its configured `seed.invalid` email and the shared development seed password. They are discoverable by other eligible accounts in the same database; use only isolated development resources. The account named `recommendation-unverified@seed.invalid` is now verified and opted out; its email is retained for compatibility with earlier seed runs.
+
+**Development is just a host setting, not proof that the database or storage is safe.** The command uses `ConnectionStrings__DefaultConnection`; verify it points to an isolated development database. Configure `S3__Endpoint`, `S3__BucketName`, `S3__AccessId`, and `S3__AccessSecret` for an isolated Garage bucket. Set `DevelopmentSeed__Enabled` to `true` and supply `DevelopmentSeed__Password`, which must satisfy the Identity password policy. Store the password and other credentials in user secrets or environment variables, never in source control. Never use production resources.
+
+Apply the current migrations first, including any user-managed migrations needed for the current model. Profile lookup data, the friendship intent, and a valid scored questionnaire with at least one question are required. Stop the application worker while seeding so it does not create a daily batch before all users exist. Then, from the bootstrap project directory, run:
+
+```powershell
+$env:DOTNET_ENVIRONMENT = 'Development'
+dotnet run --no-launch-profile -- --seed-recommendation-users
+```
+
+The bootstrap launch profile sets `DOTNET_ENVIRONMENT` to `Development`; `--no-launch-profile` keeps the environment explicit instead of allowing that profile to override it.
+
+Start the application afterward to run the worker. If a batch already exists for a user today, seeding does not replace it; the worker will not regenerate that day's batch. Seeding uses fixed IDs, adds passwords to matching older passwordless seed accounts, and converts the previous unverified account to the opted-out scenario. It does not reset existing passwords; a different configured password, a conflict, or changed eligibility causes an explicit error. Database changes are committed per user before uploading the image; if storage fails, correct the configuration and rerun to retry missing images. The command uploads real images through the profile image service and does not remove them automatically.
+
 ## Automated migration tests
 
 `MeetCampus.IntegrationTests` uses Testcontainers to start a disposable PostgreSQL container and applies migrations to its empty database. It never uses the application's remote connection string. Run it with `dotnet test MeetCampus.IntegrationTests/MeetCampus.IntegrationTests.csproj` on a machine or Linux CI runner with a working Docker-compatible container engine. No local PostgreSQL installation or remote test database configuration is required.

@@ -96,7 +96,7 @@ public sealed class RecommendationBatchService(
     private async Task LockViewerAsync(Guid viewerId, CancellationToken cancellationToken)
     {
         var lockKey = $"MeetCampus:recommendations:{viewerId:D}";
-        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+        await dbContext.Database.ExecuteSqlAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0))", cancellationToken);
     }
 
