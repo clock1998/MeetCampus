@@ -49,9 +49,9 @@ Generate a small daily set of recommendations for eligible members, then provide
 
 ## Feature 3: Run the daily worker
 
-**Outcome:** Eligible members receive batches without opening the application.
+**Outcome:** Eligible members receive batches without opening the application when the worker is started.
 
-**Implementation notes:** `RecommendationBatchWorker` starts immediately, scans active opted-in accounts with no batch for the current UTC date, and loads their `ApplicationUser` records in one query. It processes each viewer sequentially in a separate DI scope, avoiding an extra initial user lookup per viewer. It retries failures and newly eligible accounts every five minutes by default (`Matching:WorkerRetryIntervalMinutes`, validated from 1 to 60), and schedules a scan at UTC day rollover. It logs aggregate counts and per-viewer failures without viewer identifiers. Empty batches count as completed attempts through the batch service's existing unique viewer/date guard.
+**Implementation notes:** `Matching:StartRecommendationWorkerAtLaunch` defaults to `false`; set it to `true` before starting the application to launch the worker. When started, `RecommendationBatchWorker` starts immediately, scans active opted-in accounts with no batch for the current UTC date, and loads their `ApplicationUser` records in one query. It processes each viewer sequentially in a separate DI scope, avoiding an extra initial user lookup per viewer. It retries failures and newly eligible accounts every five minutes by default (`Matching:WorkerRetryIntervalMinutes`, validated from 1 to 60), and schedules a scan at UTC day rollover. It logs aggregate counts and per-viewer failures without viewer identifiers. Empty batches count as completed attempts through the batch service's existing unique viewer/date guard. Changing the setting requires an application restart.
 
 1. Register an in-process hosted service in `MeetCampus/Program.cs`. Create a DI scope for each processing unit; do not capture scoped EF services in the singleton worker.
 2. On startup and after each UTC day begins, process eligible viewers without a completed batch for that UTC date. Process sequentially or with a small fixed bound rather than starting an unbounded task per member.

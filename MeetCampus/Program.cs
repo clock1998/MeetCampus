@@ -69,7 +69,9 @@ builder.Services.AddScoped<MatchEvaluationService>();
 builder.Services.AddScoped<CandidateScreeningService>();
 builder.Services.AddScoped<RecommendationBatchService>();
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddHostedService<RecommendationBatchWorker>();
+// TODO: Control the launch of the recommendation job from an admin panel in the future.
+if (builder.Configuration.GetValue<bool>("Matching:StartRecommendationWorkerAtLaunch"))
+    builder.Services.AddHostedService<RecommendationBatchWorker>();
 builder.Services.AddScoped<IValidator<string>, QuestionnaireCultureValidator>();
 builder.Services.AddScoped<IValidator<SubmitQuestionnaireResponseRequest>, SubmitQuestionnaireResponseRequestValidator>();
 builder.Services.AddScoped<IValidator<QuestionnaireAnswerValidationContext>, QuestionnaireAnswerValidator>();

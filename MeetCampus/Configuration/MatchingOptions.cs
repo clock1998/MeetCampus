@@ -7,6 +7,7 @@ public sealed class MatchingOptions : IValidatableObject
     public int NewRecommendationsPerUserPerDay { get; set; } = 3;
     public int MaxUnseenRecommendations { get; set; } = 9;
     public string RefreshPeriod { get; set; } = "daily";
+    public bool StartRecommendationWorkerAtLaunch { get; set; }
     public int WorkerRetryIntervalMinutes { get; set; } = 5;
     public int MinimumCompatibilityScore { get; set; } = 30;
     public int AlgorithmVersion { get; set; } = 1;
