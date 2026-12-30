@@ -9,7 +9,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace MeetCampus.Migrations;
 
 /// <inheritdoc />
-public partial class _20261215053141_Init : Migration
+public partial class _20261230193547_Init : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -483,6 +483,7 @@ public partial class _20261215053141_Init : Migration
             {
                 Id = table.Column<Guid>(type: "uuid", nullable: false),
                 ApplicationUserId = table.Column<Guid>(type: "uuid", nullable: false),
+                DisplayName = table.Column<string>(type: "character varying(80)", maxLength: 80, nullable: false),
                 GenderId = table.Column<Guid>(type: "uuid", nullable: true),
                 SexualityId = table.Column<Guid>(type: "uuid", nullable: true),
                 StudyDomainId = table.Column<Guid>(type: "uuid", nullable: false),

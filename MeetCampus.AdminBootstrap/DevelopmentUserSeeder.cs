@@ -25,8 +25,6 @@ public sealed class DevelopmentUserSeeder(
     {
         if (!environment.IsDevelopment())
             throw new InvalidOperationException("Recommendation test users can only be seeded in Development.");
-        if (!options.Value.Enabled)
-            throw new InvalidOperationException("DevelopmentSeed:Enabled must be explicitly enabled.");
 
         var password = options.Value.Password;
         if (string.IsNullOrWhiteSpace(password))
@@ -82,7 +80,7 @@ public sealed class DevelopmentUserSeeder(
             var eligibility = await eligibilityService.GetEligibilityAsync(existingById, cancellationToken);
             var failures = eligibility.Failures & ~AccountEligibilityFailure.ProfileImageMissing;
             if (!hasPassword && seed.Id == Guid.Parse("f1000000-0000-4000-8000-000000000004")
-                && string.Equals(seed.Email, "recommendation-unverified@seed.invalid", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(seed.Email, "recommendation.unverified@seed.invalid", StringComparison.OrdinalIgnoreCase)
                 && seed.Scenario == "OptedOut" && failures == AccountEligibilityFailure.EmailNotVerified)
             {
                 legacyUnverifiedUsers.Add(seed.Id);

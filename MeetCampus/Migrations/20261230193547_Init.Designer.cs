@@ -13,8 +13,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace MeetCampus.Migrations;
 
 [DbContext(typeof(ApplicationDbContext))]
-[Migration("20261230173900_DisplayNameInProfile")]
-partial class _20261230173900_DisplayNameInProfile
+[Migration("20261230193547_Init")]
+partial class _20261230193547_Init
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -1467,6 +1467,7 @@ partial class _20261230173900_DisplayNameInProfile
                     .HasColumnType("uuid");
 
                 b.Property<string>("DisplayName")
+                    .IsRequired()
                     .HasMaxLength(80)
                     .HasColumnType("character varying(80)");
 

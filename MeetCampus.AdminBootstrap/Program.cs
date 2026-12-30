@@ -15,8 +15,6 @@ var builder = Host.CreateApplicationBuilder(args.Where(arg => arg != "--seed-rec
 
 if (seedUsers && !builder.Environment.IsDevelopment())
     throw new InvalidOperationException("Recommendation test users can only be seeded in Development.");
-if (seedUsers && !builder.Configuration.GetValue<bool>("DevelopmentSeed:Enabled"))
-    throw new InvalidOperationException("DevelopmentSeed:Enabled must be explicitly enabled.");
 if (seedUsers && string.IsNullOrWhiteSpace(builder.Configuration["DevelopmentSeed:Password"]))
     throw new InvalidOperationException("DevelopmentSeed:Password is required.");
 

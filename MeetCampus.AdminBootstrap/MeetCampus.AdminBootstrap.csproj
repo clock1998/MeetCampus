@@ -13,6 +13,12 @@
   </ItemGroup>
 
   <ItemGroup>
+	<!-- The referenced web project copies its own appsettings files into this output;
+		 ensure this project's appsettings.Development.json (DevelopmentSeed section) wins. -->
+	<Content Include="appsettings.Development.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
 	<ProjectReference Include="..\MeetCampus\MeetCampus.csproj" />
   </ItemGroup>
 

@@ -5,6 +5,13 @@
       "environmentVariables": {
         "DOTNET_ENVIRONMENT": "Development"
       }
+    },
+    "MeetCampus.AdminBootstrap.TestUsers": {
+      "commandName": "Project",
+      "commandLineArgs": "--seed-recommendation-users",
+      "environmentVariables": {
+        "DOTNET_ENVIRONMENT": "Development"
+      }
     }
   }
 }
