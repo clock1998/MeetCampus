@@ -168,4 +168,7 @@
   <data name="Nav_OnboardingStatus" xml:space="preserve">
     <value>Discoverability</value>
   </data>
+  <data name="Nav_Recommendations" xml:space="preserve">
+    <value>Recommendations</value>
+  </data>
 </root>

@@ -16,6 +16,7 @@ using System.Threading.RateLimiting;
 using Serilog;
 using MeetCampus.Features.Account.Services;
 using MeetCampus.Configuration;
+using MeetCampus.Features.Recommendations.Infrastructure;
 using MeetCampus.Features.Recommendations.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -69,6 +70,7 @@ builder.Services.AddScoped<MatchEvaluationService>();
 builder.Services.AddScoped<CandidateScreeningService>();
 builder.Services.AddScoped<RecommendationBatchService>();
 builder.Services.AddScoped<RecommendationRetrievalService>();
+builder.Services.AddScoped<RecommendationDecisionService>();
 builder.Services.AddSingleton(TimeProvider.System);
 // TODO: Control the launch of the recommendation job from an admin panel in the future.
 if (builder.Configuration.GetValue<bool>("Matching:StartRecommendationWorkerAtLaunch"))
@@ -88,16 +90,20 @@ builder.Services.AddAuthorization();
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy("AdministratorOnly", policy => policy.RequireRole("Administrator"))
     .AddPolicy("ModeratorOrAdministrator", policy => policy.RequireRole("Moderator", "Administrator"));
-builder.Services.AddRateLimiter(options => options.AddPolicy("verification", context =>
-    RateLimitPartition.GetFixedWindowLimiter(
-        partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        factory: _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = builder.Configuration.GetValue<int>("Verification:MaxRequestsPerHourPerAddress", 5),
-            Window = TimeSpan.FromHours(1),
-            QueueLimit = 0,
-            AutoReplenishment = true
-        })));
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddPolicy("verification", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = builder.Configuration.GetValue<int>("Verification:MaxRequestsPerHourPerAddress", 5),
+                Window = TimeSpan.FromHours(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+    options.AddPolicy<string, RecommendationDecisionRateLimitPolicy>("recommendation-decisions");
+});
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? throw new InvalidOperationException("Connection string 'DefaultConnection' not found.");
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
@@ -120,7 +126,6 @@ var app = builder.Build();
 
 // Configure the HTTP request pipeline.
 app.UseSerilogRequestLogging();
-app.UseRateLimiter();
 if (app.Environment.IsDevelopment())
 {
 
@@ -131,9 +136,14 @@ else
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
 }
-app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+// Do not re-execute API decision failures as a Razor page with the original POST body.
+app.UseWhen(context => !context.Request.Path.StartsWithSegments("/api/recommendations"),
+    branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
 app.UseHttpsRedirection();
-
+app.UseRouting();
+app.UseAuthentication();
+app.UseRateLimiter();
+app.UseAuthorization();
 app.UseAntiforgery();
 
 app.MapStaticAssets();

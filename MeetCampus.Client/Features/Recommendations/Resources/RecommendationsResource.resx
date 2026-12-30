@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Recommendations</value></data>
+  <data name="Description" xml:space="preserve"><value>Explore your current recommendations.</value></data>
+  <data name="Loading" xml:space="preserve"><value>Loading recommendations...</value></data>
+  <data name="Unavailable" xml:space="preserve"><value>Recommendations are not available right now.</value></data>
+  <data name="StatusLink" xml:space="preserve"><value>Check your onboarding status</value></data>
+  <data name="Empty" xml:space="preserve"><value>No recommendations right now.</value></data>
+  <data name="LoadError" xml:space="preserve"><value>Could not load recommendations. Please try again.</value></data>
+  <data name="ActionError" xml:space="preserve"><value>Could not update this recommendation. Please try again.</value></data>
+  <data name="Changed" xml:space="preserve"><value>This recommendation is no longer available. The list has been refreshed.</value></data>
+  <data name="Limit" xml:space="preserve"><value>Your saved list is full. Pass a saved recommendation or clear unavailable saved recommendations.</value></data>
+  <data name="Retry" xml:space="preserve"><value>Try again</value></data>
+  <data name="Save" xml:space="preserve"><value>Save</value></data>
+  <data name="Saved" xml:space="preserve"><value>Saved</value></data>
+  <data name="Pass" xml:space="preserve"><value>Pass</value></data>
+  <data name="ConfirmPass" xml:space="preserve"><value>Pass this recommendation permanently?</value></data>
+  <data name="Confirm" xml:space="preserve"><value>Confirm</value></data>
+  <data name="Cancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="Incoming" xml:space="preserve"><value>They have shown interest in you.</value></data>
+  <data name="Coverage" xml:space="preserve"><value>Answers completed: {0}</value></data>
+  <data name="School" xml:space="preserve"><value>School: {0}</value></data>
+  <data name="Categories" xml:space="preserve"><value>Shared categories</value></data>
+  <data name="SavedNotice" xml:space="preserve"><value>Recommendation saved.</value></data>
+  <data name="PassedNotice" xml:space="preserve"><value>Recommendation passed.</value></data>
+  <data name="Clear" xml:space="preserve"><value>Clear unavailable saved recommendations</value></data>
+  <data name="ConfirmClear" xml:space="preserve"><value>Permanently pass all saved recommendations that are no longer available? Available saved recommendations will be kept.</value></data>
+  <data name="Cleared" xml:space="preserve"><value>Unavailable saved recommendations were cleared. If your list is still full, pass a saved recommendation.</value></data>
+</root>

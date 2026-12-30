@@ -92,7 +92,8 @@ public sealed class RecommendationRetrievalService(
                 item.EvidenceCoverage,
                 categoryNames,
                 profile.School?.Name,
-                hasIncomingInterest));
+                hasIncomingInterest,
+                item.Decision == RecommendationDecision.Saved));
         }
 
         if (invalidUnseen.Count > 0)

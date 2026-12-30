@@ -3,10 +3,9 @@ using MeetCampus.Contracts.Features.Auth;
 
 namespace MeetCampus.Client.Features.Auth.HttpClients;
 
-public sealed class AuthClient(HttpClient httpClient) : BaseApiClient(httpClient), IAuthClient
+public sealed class AuthClient(HttpClient httpClient, AntiforgeryTokenClient antiforgery) : BaseApiClient(httpClient), IAuthClient
 {
     private const string Endpoint = "/api/auth";
-    private string? antiforgeryToken;
 
     public Task<LoginResponse> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default)
     {
@@ -117,11 +116,11 @@ public sealed class AuthClient(HttpClient httpClient) : BaseApiClient(httpClient
         TRequest requestBody,
         CancellationToken cancellationToken)
     {
-        await EnsureAntiforgeryTokenAsync(cancellationToken);
+        var token = await antiforgery.GetTokenAsync(cancellationToken);
         return await PostAsync<TRequest, TResponse>(
             requestUri,
             requestBody,
-            request => request.Headers.Add("RequestVerificationToken", antiforgeryToken),
+            request => request.Headers.Add("RequestVerificationToken", token),
             cancellationToken);
     }
 
@@ -130,18 +129,9 @@ public sealed class AuthClient(HttpClient httpClient) : BaseApiClient(httpClient
         string requestUri,
         CancellationToken cancellationToken)
     {
-        await EnsureAntiforgeryTokenAsync(cancellationToken);
+        var token = await antiforgery.GetTokenAsync(cancellationToken);
         var request = new HttpRequestMessage(method, requestUri);
-        request.Headers.Add("RequestVerificationToken", antiforgeryToken);
+        request.Headers.Add("RequestVerificationToken", token);
         return request;
-    }
-
-    private async Task EnsureAntiforgeryTokenAsync(CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(antiforgeryToken))
-        {
-            var response = await GetAsync<AntiforgeryResponse>($"{Endpoint}/antiforgery", cancellationToken);
-            antiforgeryToken = response.Token;
-        }
     }
 }

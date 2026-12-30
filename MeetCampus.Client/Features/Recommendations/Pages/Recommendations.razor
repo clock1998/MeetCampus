@@ -1,0 +1,176 @@
+@page "/recommendations"
+@attribute [Authorize]
+@implements IDisposable
+@using System.Globalization
+@using System.Net
+@using System.Text.Json
+@using MeetCampus.Client.Features.Recommendations.Components
+@using MeetCampus.Client.Features.Recommendations.HttpClients
+@using MeetCampus.Client.Features.Recommendations.Resources
+@using MeetCampus.Client.Shared
+@using MeetCampus.Contracts.Features.Recommendations
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.Extensions.Localization
+@inject IRecommendationClient Client
+@inject IStringLocalizer<RecommendationsResource> L
+
+<PageTitle>@L["Title"]</PageTitle>
+<div class="bg-base-100 px-6 py-10">
+    <div class="mx-auto max-w-4xl space-y-6">
+        <header class="space-y-2">
+            <h1 class="text-3xl font-bold">@L["Title"]</h1>
+            <p class="text-base-content/70">@L["Description"]</p>
+        </header>
+        <div role="status" aria-live="polite">
+            @if (message is not null)
+            {
+                <p class="alert">@message</p>
+            }
+        </div>
+        @if (showLimit)
+        {
+            <div class="alert flex-col items-start">
+                <p>@L["Limit"]</p>
+                @if (confirmingClear)
+                {
+                    <p>@L["ConfirmClear"]</p>
+                    <div class="flex gap-2">
+                        <button class="btn btn-error" type="button" disabled="@(clearing || busy.Count > 0)" @onclick="ClearAsync">@L["Confirm"]</button>
+                        <button class="btn btn-ghost" type="button" disabled="@(clearing || busy.Count > 0)" @onclick="() => confirmingClear = false">@L["Cancel"]</button>
+                    </div>
+                }
+                else
+                {
+                    <button class="btn btn-outline" type="button" disabled="@(busy.Count > 0)" @onclick="() => confirmingClear = true">@L["Clear"]</button>
+                }
+            </div>
+        }
+        @if (loading)
+        {
+            <p role="status">@L["Loading"]</p>
+        }
+        else if (loadError)
+        {
+            <div role="alert" class="alert alert-error">@L["LoadError"]</div>
+            <button type="button" class="btn btn-outline" @onclick="LoadAsync">@L["Retry"]</button>
+        }
+        else if (response is not null && !response.IsAvailable)
+        {
+            <p>@L["Unavailable"]</p>
+            <a class="link link-primary" href="/onboarding/status">@L["StatusLink"]</a>
+        }
+        else if (response is not null && response.Recommendations.Count == 0)
+        {
+            <p>@L["Empty"]</p>
+        }
+        else if (response is not null)
+        {
+            <div class="grid gap-4 md:grid-cols-2">
+                @foreach (var card in response.Recommendations)
+                {
+                    <RecommendationCard @key="card.ItemId" Card="card" Busy="@(busy.Count > 0 || clearing)" Save="SaveAsync" Pass="PassAsync" />
+                }
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private readonly CancellationTokenSource cancellation = new();
+    private readonly HashSet<Guid> busy = [];
+    private RecommendationListResponse? response;
+    private bool loading = true;
+    private bool loadError;
+    private bool showLimit;
+    private bool confirmingClear;
+    private bool clearing;
+    private string? message;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        loadError = false;
+        try
+        {
+            var culture = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "fr" ? "fr" : "en";
+            response = await Client.GetCurrentAsync(culture, cancellation.Token);
+        }
+        catch (ApiClientException)
+        {
+            loadError = true;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private Task SaveAsync(Guid itemId) => DecideAsync(itemId, true);
+    private Task PassAsync(Guid itemId) => DecideAsync(itemId, false);
+
+    private async Task DecideAsync(Guid itemId, bool save)
+    {
+        if (busy.Count > 0 || clearing) return;
+        busy.Add(itemId);
+        message = null;
+        try
+        {
+            if (save) await Client.SaveAsync(itemId, cancellation.Token);
+            else await Client.PassAsync(itemId, cancellation.Token);
+            if (response is not null)
+                response = response with { Recommendations = save
+                    ? response.Recommendations.Select(card => card.ItemId == itemId ? card with { IsSaved = true } : card).ToArray()
+                    : response.Recommendations.Where(card => card.ItemId != itemId).ToArray() };
+            if (!save) showLimit = false;
+            message = L[save ? "SavedNotice" : "PassedNotice"];
+        }
+        catch (ApiClientException exception)
+        {
+            var code = GetProblemTitle(exception);
+            if (code == "saved_limit_reached") showLimit = true;
+            else if (code is "unavailable" or "already_decided" || exception.StatusCode == HttpStatusCode.NotFound)
+            {
+                await LoadAsync();
+                message = loadError ? null : L["Changed"].Value;
+            }
+            else message = L["ActionError"];
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        finally { busy.Remove(itemId); }
+    }
+
+    private async Task ClearAsync()
+    {
+        if (clearing || busy.Count > 0) return;
+        clearing = true;
+        message = null;
+        try
+        {
+            await Client.ClearUnavailableSavedAsync(cancellation.Token);
+            confirmingClear = false;
+            showLimit = false;
+            await LoadAsync();
+            message = loadError ? null : L["Cleared"].Value;
+        }
+        catch (ApiClientException) { message = L["ActionError"]; }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        finally { clearing = false; }
+    }
+
+    private static string? GetProblemTitle(ApiClientException exception)
+    {
+        if (exception.StatusCode != HttpStatusCode.Conflict || string.IsNullOrEmpty(exception.ResponseContent)) return null;
+        try
+        {
+            using var json = JsonDocument.Parse(exception.ResponseContent);
+            return json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("title", out var title)
+                && title.ValueKind == JsonValueKind.String ? title.GetString() : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    public void Dispose() { cancellation.Cancel(); cancellation.Dispose(); }
+}

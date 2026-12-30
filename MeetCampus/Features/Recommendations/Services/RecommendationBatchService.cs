@@ -142,7 +142,8 @@ public sealed class RecommendationBatchService(
             item.RecommendationBatch.ViewerUserId == viewerId && item.CandidateUserId == candidateId
             && (item.Decision == RecommendationDecision.Unseen
                 || item.Decision == RecommendationDecision.Saved
-                || item.Decision == RecommendationDecision.Passed), cancellationToken);
+                || item.Decision == RecommendationDecision.Passed
+                || item.Decision == RecommendationDecision.Interested), cancellationToken);
 
     private static RecommendationItem CreateItem(ScreenedCandidate candidate, int sortOrder)
     {

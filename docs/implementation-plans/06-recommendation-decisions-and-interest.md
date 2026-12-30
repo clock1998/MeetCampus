@@ -13,7 +13,7 @@ Members see their small set of recommendations in the app and can pass, save, or
 | Batches | `CandidateScreeningService`, `RecommendationBatchService` (per-viewer database lock), and `RecommendationBatchWorker`. The worker is off unless `Matching:StartRecommendationWorkerAtLaunch` is `true`. |
 | Reading | `GET api/recommendations`, `/current`, and `/availability`. |
 | Data | `RecommendationItem.Decision` and `DecidedAt`; `ContactRequest`, `Conversation`, `UserBlock`, `UserReport`. |
-| Client | No recommendation page or typed client. Shared HTTP code is in `MeetCampus.Client/Shared/`. |
+| Client | An authorized recommendation page, typed client, English/French resources, and desktop/mobile navigation support pass and save. Interest is not exposed yet. |
 
 Passing, saving, and interest need no new tables or columns.
 
@@ -54,9 +54,11 @@ This replaces the earlier Phase 5 rule that excluded all contact history.
 
 - Sending the same decision again succeeds and changes nothing.
 - A different decision on a final item is rejected.
-- "Current" means Unseen or Saved. Items have no separate expiry.
-- Screening must also exclude `Interested` items.
+- "Current" means Unseen or Saved. Items have no separate expiry; list cards include `IsSaved`.
+- Screening and batch creation exclude `Interested` items as well as current and passed items.
 - A pass is permanent and private. It does not change the other person's pending request, which simply expires.
+- A member can save up to `Matching:MaxSavedRecommendations` items (default 9). All stored saved items count, even if currently hidden; passing an available saved item frees a place.
+- When the limit is reached, a member can confirm clearing unavailable saved items. The server permanently passes only unavailable saved items without exposing their identities or the reason; available saved items remain unchanged.
 
 ## API
 
@@ -64,28 +66,32 @@ All endpoints are in `RecommendationsController`, require sign-in, and take the 
 
 | Endpoint | Effect |
 | --- | --- |
-| `POST api/recommendations/{itemId}/pass` | Mark Passed |
-| `POST api/recommendations/{itemId}/save` | Mark Saved |
-| `POST api/recommendations/{itemId}/interest` | Mark Interested and record the request |
+| `POST api/recommendations/{itemId}/pass` | Mark Passed (implemented) |
+| `POST api/recommendations/{itemId}/save` | Mark Saved (implemented) |
+| `POST api/recommendations/clear-unavailable-saved` | Permanently pass unavailable saved items for the signed-in member (implemented) |
+| `POST api/recommendations/{itemId}/interest` | Mark Interested and record the request (implemented, disabled by default) |
 
-- Require `[ValidateAntiForgeryToken]`.
-- Add a `recommendation-decisions` rate limit per signed-in user, starting at 30 per minute. Do not reuse the `verification` limit.
-- Return `RecommendationDecisionResponse(Guid ItemId, string Decision)`.
+- All decision endpoints require `[ValidateAntiForgeryToken]`.
+- `Matching:EnableRecommendationInterest` defaults to `false`; the interest endpoint returns 503 `interest_not_available` while disabled. Enable it only in isolated tests until Phase 7 can accept incoming interest and create a conversation.
+- The `recommendation-decisions` rate limit permits 30 requests per minute per signed-in user. It is separate from the `verification` limit.
+- Successful decisions return `RecommendationDecisionResponse(Guid ItemId, string Decision)`.
 
 | Status | Meaning |
 | --- | --- |
-| 200 | Saved, or already in that state |
+| 200 | Decision applied, or already in that state |
+| 204 | Unavailable saved-item cleanup completed (no identities or counts returned) |
 | 401 | Not signed in |
 | 400 | Missing or invalid antiforgery token |
 | 404 | Item does not exist or belongs to someone else |
-| 409 | `unavailable`, `already_decided`, or `pending_limit_reached` |
+| 409 | `unavailable`, `already_decided`, `saved_limit_reached`, or `pending_limit_reached` |
 | 429 | Too many requests |
+| 503 | Interest is disabled |
 
 Return `unavailable` for every block, pause, suspension, or opt-out, so the reason stays private. The incoming-request threshold alone must not reject an action.
 
 ## Server logic
 
-Add `RecommendationDecisionService` under `MeetCampus/Features/Recommendations/Services/`.
+`RecommendationDecisionService` implements pass, save, and interest under `MeetCampus/Features/Recommendations/Services/`. The interest endpoint is disabled by default pending Phase 7.
 
 1. Find the item by item ID **and** viewer ID. Return 404 if none.
 2. Start a transaction.
@@ -95,18 +101,20 @@ Add `RecommendationDecisionService` under `MeetCampus/Features/Recommendations/S
 6. Set `Decision` and `DecidedAt` using `TimeProvider`.
 7. Save and commit.
 
-Move the lock out of `RecommendationBatchService` into one small shared class. Phase 9 blocking must use it too.
+The lock is shared with batch creation and unseen cleanup. Eligibility-changing writes do not yet acquire it, so they can still race with a decision; coordinate those writes before release. Phase 9 blocking must use it too.
 
 ### Extra steps for interest
-1. Pick a shared intent. Both IDs on the request are that intent.
+1. Pick a shared intent in this order: study partner, activity partner, friendship, dating. Both IDs on the request are that intent.
 2. If the other person already has a pending request to the viewer, do not create a second one. Phase 7 accepts that request and creates the conversation.
 3. Otherwise, check the sender has fewer than `MaxPendingOutbound` unexpired pending requests.
 4. Do not reject a request because the recipient has reached the incoming threshold.
 5. Add a `Pending` request with `ExpiresAt` set from `PendingExpiryDays`.
 
-Phase boundary: this phase creates pending requests and enforces the outbound limit. The incoming threshold only pauses batch generation. Phase 7 handles accept, expiry processing, cancel, and conversations. Until Phase 7 fills step 2, only record the viewer's `Interested` decision in that case. Do not release the interest button to real users before then.
+Phase boundary: this phase creates pending requests and enforces the outbound limit. The incoming threshold only pauses batch generation. Phase 7 handles accept, expiry processing, cancel, and conversations. Until Phase 7 fills step 2, only record the viewer's `Interested` decision in that case. The endpoint must remain disabled and the interest button hidden from real users until then.
 
 ## Client
+
+Pass/save UI and typed client are implemented; manual keyboard and browser verification remains required. The interest button remains deferred until Phase 7.
 
 Under `MeetCampus.Client/Features/Recommendations/`:
 - `HttpClients/IRecommendationClient.cs` and `RecommendationClient.cs`, registered in `MeetCampus.Client/Program.cs`.
@@ -148,11 +156,11 @@ Each step is a separate change.
 
 | Step | Work | Done when |
 | --- | --- | --- |
-| 1 | List API gaps | Retrieval tests pass in both languages |
-| 2 | Contact history and incoming limit rules | A and B can still see each other after A's request |
-| 3 | Pass and save API | Decision and lock tests pass |
-| 4 | Typed client and page with pass and save | All page states work by hand |
-| 5 | Interest API and button | Limit and simultaneous-request tests pass |
+| 1 | List API gaps (implemented) | Retrieval tests pass in both languages |
+| 2 | Contact history and incoming limit rules (implemented) | A and B can still see each other after A's request |
+| 3 | Pass and save API (implemented) | Decision and lock tests pass |
+| 4 | Typed client and page with pass and save (implemented; browser verification pending) | All page states work by hand |
+| 5 | Interest API (implemented, disabled); interest button deferred until Phase 7 | Limit and simultaneous-request tests pass; do not enable before Phase 7 |
 | 6 | Card photo | Only the owner of a safe item can load it |
 
 To try it locally, set `Matching:StartRecommendationWorkerAtLaunch` to `true` so batches are created.
@@ -173,15 +181,14 @@ Use PostgreSQL Testcontainers, plus at least a few full HTTP tests so routing, s
 - A member at the incoming threshold can still see cards and return interest; their batch generation resumes when the count falls below the threshold.
 - Responses contain no scores, emails, answers, candidate IDs, storage keys, or private reasons.
 
-There is no component test project. Check the page by hand unless adding one is approved.
+The existing test project renders basic page states in English and French. Browser and keyboard interaction checks are still needed.
 
 ## Decisions needed
 
 | Question | Suggested default |
 | --- | --- |
 | What name is shown? Profiles have no display name, which `mvp-spec.md` requires. | Add `DisplayName` to the profile before release (Phase 3 work; you manage the migration). Never derive it from email. |
-| Which intent is used when two are shared? | Study partner, then activity partner, friendship, dating. Confirm this, or let the member choose. |
-| Limit on saved items? | 9, the same as the unseen limit. |
+| Which intent is used when two are shared? | Study partner, then activity partner, friendship, dating; used by the disabled interest API. Confirm before enabling, or let the member choose. |
 | Show a conversation starter? | Not yet. Profiles do not store one. |
 | Show the school? | Yes. |
 

@@ -32,7 +32,7 @@ using Xunit;
 
 namespace MeetCampus.IntegrationTests.Features.Recommendations;
 
-public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fixture) : IClassFixture<PostgreSqlContainerFixture>
+public sealed partial class CandidateScreeningServiceTests(PostgreSqlContainerFixture fixture) : IClassFixture<PostgreSqlContainerFixture>
 {
     private static readonly Guid FriendshipIntentId = Guid.Parse("30000000-0000-0000-0000-000000000001");
 
@@ -235,7 +235,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         var root = json.RootElement;
         Assert.Equal(new[] { "isAvailable", "recommendations" }, root.EnumerateObject().Select(property => property.Name).Order().ToArray());
-        Assert.Equal(new[] { "categoryNames", "coverage", "hasIncomingInterest", "itemId", "matchLabel", "schoolName" }, root.GetProperty("recommendations")[0].EnumerateObject().Select(property => property.Name).Order().ToArray());
+        Assert.Equal(new[] { "categoryNames", "coverage", "hasIncomingInterest", "isSaved", "itemId", "matchLabel", "schoolName" }, root.GetProperty("recommendations")[0].EnumerateObject().Select(property => property.Name).Order().ToArray());
         Assert.DoesNotContain(candidate.Id.ToString(), root.GetRawText(), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(candidate.Email!, root.GetRawText(), StringComparison.OrdinalIgnoreCase);
 
@@ -985,7 +985,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         await using var command = new NpgsqlCommand($"CREATE DATABASE \"{databaseName}\"", connection);
         await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { Database = databaseName }.ConnectionString;
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { Database = databaseName, Pooling = false }.ConnectionString;
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<ApplicationDbContext>(options => options.UseNpgsql(connectionString));
@@ -1084,5 +1084,576 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
             QuestionOptionId = option.Id,
             UpdatedAt = question.UpdatedAt
         });
+    }
+
+    [Fact]
+    public async Task WhenClearingUnavailableSavedOnlyUnsafeOwnedItemsArePermanentlyPassed()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, candidate, batch, hidden) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Saved);
+        var question = await db.Questions.AsNoTracking().Include(current => current.Options).SingleAsync(current => current.Code == "candidate-screening", TestContext.Current.CancellationToken);
+        var safe = await AddDecisionCandidateAsync(scope.ServiceProvider, batch, question, RecommendationDecision.Saved);
+        var (other, otherCandidate, _, otherItem) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Saved);
+        db.UserBlocks.Add(new UserBlock { Id = Guid.NewGuid(), BlockerUserId = candidate.Id, BlockedUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow });
+        db.UserBlocks.Add(new UserBlock { Id = Guid.NewGuid(), BlockerUserId = otherCandidate.Id, BlockedUserId = other.Id, CreatedAt = DateTimeOffset.UtcNow });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+        using var withoutToken = await CreateDecisionClientAsync(factory, viewer.Id, includeAntiforgery: false);
+        using var anonymous = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        using var unauthorized = await anonymous.PostAsync("/api/recommendations/clear-unavailable-saved", null, TestContext.Current.CancellationToken);
+        using var invalid = await withoutToken.PostAsync("/api/recommendations/clear-unavailable-saved", null, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        using var cleared = await client.PostAsync("/api/recommendations/clear-unavailable-saved", null, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.NoContent, cleared.StatusCode);
+        Assert.Equal(string.Empty, await cleared.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var items = await db.RecommendationItems.AsNoTracking().Where(item => item.Id == hidden.Id || item.Id == safe.Id || item.Id == otherItem.Id).ToListAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(RecommendationDecision.Passed, items.Single(item => item.Id == hidden.Id).Decision);
+        Assert.NotEqual(hidden.DecidedAt, items.Single(item => item.Id == hidden.Id).DecidedAt);
+        Assert.Equal(RecommendationDecision.Saved, items.Single(item => item.Id == safe.Id).Decision);
+        Assert.Equal(RecommendationDecision.Saved, items.Single(item => item.Id == otherItem.Id).Decision);
+        Assert.NotEqual(viewer.Id, other.Id);
+        using var retry = await client.PostAsync("/api/recommendations/clear-unavailable-saved", null, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.NoContent, retry.StatusCode);
+        Assert.Equal(items.Single(item => item.Id == hidden.Id).DecidedAt,
+            (await db.RecommendationItems.AsNoTracking().SingleAsync(item => item.Id == hidden.Id, TestContext.Current.CancellationToken)).DecidedAt);
+    }
+
+    [Fact]
+    public async Task WhenSavedCleanupWaitsForViewerLockItUsesCurrentPairSafety()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, candidate, _, item) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Saved);
+        var block = new UserBlock { Id = Guid.NewGuid(), BlockerUserId = candidate.Id, BlockedUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow };
+        db.UserBlocks.Add(block);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(timeout.Token);
+        await using var transaction = await connection.BeginTransactionAsync(timeout.Token);
+        await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@key, 0))", connection, transaction);
+        command.Parameters.AddWithValue("key", $"MeetCampus:recommendations:{viewer.Id:D}");
+        await command.ExecuteNonQueryAsync(timeout.Token);
+        var pending = client.PostAsync("/api/recommendations/clear-unavailable-saved", null, timeout.Token);
+        await using var monitor = new NpgsqlConnection(db.Database.GetConnectionString());
+        await monitor.OpenAsync(timeout.Token);
+        await using var waiting = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%pg_advisory_xact_lock%')", monitor);
+        while (!(bool)(await waiting.ExecuteScalarAsync(timeout.Token))!)
+            await Task.Delay(50, timeout.Token);
+        db.UserBlocks.Remove(block);
+        await db.SaveChangesAsync(timeout.Token);
+        await transaction.CommitAsync(timeout.Token);
+
+        using var response = await pending;
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var retained = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, timeout.Token);
+        Assert.Equal(RecommendationDecision.Saved, retained.Decision);
+        Assert.Equal(item.DecidedAt, retained.DecidedAt);
+    }
+
+    [Fact]
+    public async Task WhenViewerIsUnavailableClearingSavedItemsDoesNotChangeThem()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _, _, item) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Saved);
+        (await db.AccountLifecycles.SingleAsync(lifecycle => lifecycle.ApplicationUserId == viewer.Id, TestContext.Current.CancellationToken)).DiscoverabilityOptIn = false;
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+
+        using var result = await client.PostAsync("/api/recommendations/clear-unavailable-saved", null, TestContext.Current.CancellationToken);
+        await AssertDecisionProblemAsync(result, "unavailable");
+        Assert.Equal(RecommendationDecision.Saved, (await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, TestContext.Current.CancellationToken)).Decision);
+    }
+
+    [Theory]
+    [InlineData(RecommendationDecision.Unseen, "save", "Saved")]
+    [InlineData(RecommendationDecision.Unseen, "pass", "Passed")]
+    [InlineData(RecommendationDecision.Saved, "pass", "Passed")]
+    [InlineData(RecommendationDecision.Unseen, "interest", "Interested")]
+    [InlineData(RecommendationDecision.Saved, "interest", "Interested")]
+    public async Task WhenRecommendationIsDecidedThenRetryPreservesTheOriginalDecisionTime(
+        RecommendationDecision initial, string action, string expected)
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _, _, item) = await CreateDecisionItemAsync(scope.ServiceProvider, initial);
+        var previousTime = item.DecidedAt;
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+
+        using var first = await PostDecisionAsync(client, item.Id, action);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var result = await first.Content.ReadFromJsonAsync<RecommendationDecisionResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(result);
+        Assert.Equal(item.Id, result.ItemId);
+        Assert.Equal(expected, result.Decision);
+        var persisted = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(Enum.Parse<RecommendationDecision>(expected), persisted.Decision);
+        Assert.NotNull(persisted.DecidedAt);
+        Assert.NotEqual(previousTime, persisted.DecidedAt);
+
+        using var retry = await PostDecisionAsync(client, item.Id, action);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        var repeated = await retry.Content.ReadFromJsonAsync<RecommendationDecisionResponse>(TestContext.Current.CancellationToken);
+        Assert.Equal(result, repeated);
+        var afterRetry = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(persisted.Decision, afterRetry.Decision);
+        Assert.Equal(persisted.DecidedAt, afterRetry.DecidedAt);
+    }
+
+    [Theory]
+    [InlineData(RecommendationDecision.Passed, "save")]
+    [InlineData(RecommendationDecision.Passed, "interest")]
+    [InlineData(RecommendationDecision.Interested, "save")]
+    [InlineData(RecommendationDecision.Interested, "pass")]
+    public async Task WhenRecommendationHasAFinalDecisionThenConflictingDecisionIsRejected(RecommendationDecision initial, string action)
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _, _, item) = await CreateDecisionItemAsync(scope.ServiceProvider, initial);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+
+        using var response = await PostDecisionAsync(client, item.Id, action);
+        await AssertDecisionProblemAsync(response, "already_decided");
+        var persisted = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(initial, persisted.Decision);
+        Assert.Equal(item.DecidedAt, persisted.DecidedAt);
+    }
+
+    [Theory]
+    [InlineData("viewer-block", "save")]
+    [InlineData("candidate-block", "pass")]
+    [InlineData("viewer-opt-out", "save")]
+    [InlineData("candidate-opt-out", "pass")]
+    [InlineData("outgoing-contact", "save")]
+    [InlineData("incoming-expired", "pass")]
+    [InlineData("viewer-block", "interest")]
+    [InlineData("candidate-opt-out", "interest")]
+    [InlineData("outgoing-contact", "interest")]
+    [InlineData("incoming-expired", "interest")]
+    public async Task WhenPairBecomesUnsafeThenDecisionIsUnavailableAndItemIsPreserved(string restriction, string action)
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, candidate, _, item) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Unseen);
+        var now = DateTimeOffset.UtcNow;
+        if (restriction.EndsWith("-block", StringComparison.Ordinal))
+            db.UserBlocks.Add(new UserBlock
+            {
+                Id = Guid.NewGuid(), BlockerUserId = restriction == "viewer-block" ? viewer.Id : candidate.Id,
+                BlockedUserId = restriction == "viewer-block" ? candidate.Id : viewer.Id, CreatedAt = now
+            });
+        else if (restriction.EndsWith("-opt-out", StringComparison.Ordinal))
+        {
+            var userId = restriction == "viewer-opt-out" ? viewer.Id : candidate.Id;
+            (await db.AccountLifecycles.SingleAsync(lifecycle => lifecycle.ApplicationUserId == userId, TestContext.Current.CancellationToken)).DiscoverabilityOptIn = false;
+        }
+        else
+            db.ContactRequests.Add(new ContactRequest
+            {
+                Id = Guid.NewGuid(), SenderUserId = restriction == "outgoing-contact" ? viewer.Id : candidate.Id,
+                RecipientUserId = restriction == "outgoing-contact" ? candidate.Id : viewer.Id,
+                SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId,
+                State = ContactState.Pending, CreatedAt = now.AddDays(-1), ExpiresAt = now.AddHours(-1)
+            });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+
+        using var response = await PostDecisionAsync(client, item.Id, action);
+        await AssertDecisionProblemAsync(response, "unavailable");
+        var persisted = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(RecommendationDecision.Unseen, persisted.Decision);
+        Assert.Null(persisted.DecidedAt);
+    }
+
+    [Theory]
+    [InlineData("save")]
+    [InlineData("pass")]
+    [InlineData("interest")]
+    public async Task WhenDecisionRouteIsCalledThenAuthenticationAntiforgeryAndOwnershipAreEnforced(string action)
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _, _, item) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Unseen);
+        var (other, _) = await CreateUserAsync(scope.ServiceProvider);
+        await using var factory = CreateDecisionFactory(db);
+        using var anonymous = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        using var withoutToken = await CreateDecisionClientAsync(factory, viewer.Id, includeAntiforgery: false);
+        using var otherClient = await CreateDecisionClientAsync(factory, other.Id);
+        using var owner = await CreateDecisionClientAsync(factory, viewer.Id);
+        var anonymousToken = await anonymous.GetFromJsonAsync<AntiforgeryResponse>("/api/auth/antiforgery", TestContext.Current.CancellationToken);
+        Assert.NotNull(anonymousToken);
+        anonymous.DefaultRequestHeaders.Add("RequestVerificationToken", anonymousToken.Token);
+
+        using var unauthenticated = await PostDecisionAsync(anonymous, item.Id, action);
+        using var unprotected = await PostDecisionAsync(withoutToken, item.Id, action);
+        using var wrongOwner = await PostDecisionAsync(otherClient, item.Id, action);
+        using var missing = await PostDecisionAsync(owner, Guid.NewGuid(), action);
+        var persisted = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, unprotected.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, wrongOwner.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Equal(RecommendationDecision.Unseen, persisted.Decision);
+        Assert.Null(persisted.DecidedAt);
+        var body = (await unauthenticated.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).Split("HEADERS", StringSplitOptions.None)[0];
+        Assert.True(unauthenticated.StatusCode == HttpStatusCode.Unauthorized,
+            $"Expected 401, received {(int)unauthenticated.StatusCode} ({unauthenticated.StatusCode}); body: {body}");
+    }
+
+    [Fact]
+    public async Task WhenSavedLimitIsReachedThenRetrySucceedsAndPassingFreesCapacityIncludingHistoricalItems()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _, batch, firstSaved) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Saved);
+        var question = await db.Questions.AsNoTracking().Include(current => current.Options).SingleAsync(current => current.Code == "candidate-screening", TestContext.Current.CancellationToken);
+        for (var index = 0; index < 8; index++)
+            await AddDecisionCandidateAsync(scope.ServiceProvider, batch, question, RecommendationDecision.Saved);
+        var unseen = await AddDecisionCandidateAsync(scope.ServiceProvider, batch, question, RecommendationDecision.Unseen);
+        await AddInboundRequestsAsync(db, viewer.Id, 5, DateTimeOffset.UtcNow);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+
+        using var before = await client.GetAsync("/api/recommendations/current", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+        using var json = JsonDocument.Parse(await before.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var cards = json.RootElement.GetProperty("recommendations").EnumerateArray().ToArray();
+        Assert.Equal(10, cards.Length);
+        var savedCard = cards.Single(card => card.GetProperty("itemId").GetGuid() == firstSaved.Id);
+        var unseenCard = cards.Single(card => card.GetProperty("itemId").GetGuid() == unseen.Id);
+        Assert.True(savedCard.GetProperty("isSaved").GetBoolean());
+        Assert.False(unseenCard.GetProperty("isSaved").GetBoolean());
+        Assert.Equal(new[] { "categoryNames", "coverage", "hasIncomingInterest", "isSaved", "itemId", "matchLabel", "schoolName" },
+            savedCard.EnumerateObject().Select(property => property.Name).Order().ToArray());
+
+        using var rejected = await PostDecisionAsync(client, unseen.Id, "save");
+        await AssertDecisionProblemAsync(rejected, "saved_limit_reached");
+        using var retry = await PostDecisionAsync(client, firstSaved.Id, "save");
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        var unchanged = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == firstSaved.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(firstSaved.DecidedAt, unchanged.DecidedAt);
+        using var passed = await PostDecisionAsync(client, firstSaved.Id, "pass");
+        Assert.Equal(HttpStatusCode.OK, passed.StatusCode);
+        using var saved = await PostDecisionAsync(client, unseen.Id, "save");
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.Equal(9, await db.RecommendationItems.AsNoTracking().CountAsync(current => current.RecommendationBatch.ViewerUserId == viewer.Id && current.Decision == RecommendationDecision.Saved, TestContext.Current.CancellationToken));
+        Assert.Equal(RecommendationDecision.Passed, (await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == firstSaved.Id, TestContext.Current.CancellationToken)).Decision);
+    }
+
+    [Fact]
+    public async Task WhenConcurrentSavesCompeteForLastSlotThenExactlyOneIsSaved()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _, batch, _) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Saved);
+        var question = await db.Questions.AsNoTracking().Include(current => current.Options).SingleAsync(current => current.Code == "candidate-screening", TestContext.Current.CancellationToken);
+        for (var index = 0; index < 7; index++)
+            await AddDecisionCandidateAsync(scope.ServiceProvider, batch, question, RecommendationDecision.Saved);
+        var first = await AddDecisionCandidateAsync(scope.ServiceProvider, batch, question, RecommendationDecision.Unseen);
+        var second = await AddDecisionCandidateAsync(scope.ServiceProvider, batch, question, RecommendationDecision.Unseen);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+
+        var responses = await Task.WhenAll(PostDecisionAsync(client, first.Id, "save"), PostDecisionAsync(client, second.Id, "save"));
+        try
+        {
+            Assert.Single(responses, response => response.StatusCode == HttpStatusCode.OK);
+            var rejected = Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Conflict);
+            await AssertDecisionProblemAsync(rejected, "saved_limit_reached");
+            var decisions = await db.RecommendationItems.AsNoTracking().Where(current => current.Id == first.Id || current.Id == second.Id)
+                .Select(current => new { current.Decision, current.DecidedAt }).ToListAsync(TestContext.Current.CancellationToken);
+            Assert.Single(decisions, current => current.Decision == RecommendationDecision.Saved && current.DecidedAt != null);
+            Assert.Single(decisions, current => current.Decision == RecommendationDecision.Unseen && current.DecidedAt == null);
+            Assert.Equal(9, await db.RecommendationItems.AsNoTracking().CountAsync(current => current.RecommendationBatch.ViewerUserId == viewer.Id && current.Decision == RecommendationDecision.Saved, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            foreach (var response in responses)
+                response.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task WhenDecisionRateLimitIsReachedThenAnotherAuthenticatedUserHasAnIndependentPartition()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _, _, _) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Unseen);
+        var (other, _) = await CreateUserAsync(scope.ServiceProvider);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+        using var otherClient = await CreateDecisionClientAsync(factory, other.Id);
+        var missing = Guid.NewGuid();
+
+        for (var index = 0; index < 30; index++)
+        {
+            using var response = await PostDecisionAsync(client, missing, index % 2 == 0 ? "save" : "pass");
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+        using var limited = await PostDecisionAsync(client, missing, "pass");
+        using var independent = await PostDecisionAsync(otherClient, missing, "save");
+        Assert.Equal(HttpStatusCode.NotFound, independent.StatusCode);
+        var limitedBody = (await limited.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).Split("HEADERS", StringSplitOptions.None)[0];
+        Assert.True(limited.StatusCode == HttpStatusCode.TooManyRequests,
+            $"Expected 429, received {(int)limited.StatusCode} ({limited.StatusCode}); body: {limitedBody}");
+    }
+
+    private static async Task<(ApplicationUser Viewer, ApplicationUser Candidate, RecommendationBatch Batch, RecommendationItem Item)> CreateDecisionItemAsync(
+        IServiceProvider services, RecommendationDecision decision)
+    {
+        var db = services.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(services);
+        var (candidate, _) = await CreateUserAsync(services);
+        AddAnswer(db, viewer, question, "yes");
+        AddAnswer(db, candidate, question, "yes");
+        var now = DateTimeOffset.UtcNow.AddDays(-2);
+        var batch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(now.UtcDateTime), CreatedAt = now };
+        var item = new RecommendationItem
+        {
+            Id = Guid.NewGuid(), CandidateUserId = candidate.Id, Decision = decision,
+            DecidedAt = decision == RecommendationDecision.Unseen ? null : new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            CompatibilityScore = 80m, EvidenceCoverage = 1m
+        };
+        batch.Items.Add(item);
+        db.RecommendationBatches.Add(batch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        return (viewer, candidate, batch, item);
+    }
+
+    private static async Task<RecommendationItem> AddDecisionCandidateAsync(IServiceProvider services, RecommendationBatch batch, Question question, RecommendationDecision decision)
+    {
+        var db = services.GetRequiredService<ApplicationDbContext>();
+        var (candidate, _) = await CreateUserAsync(services);
+        AddAnswer(db, candidate, question, "yes");
+        var item = new RecommendationItem
+        {
+            Id = Guid.NewGuid(), CandidateUserId = candidate.Id, SortOrder = batch.Items.Count,
+            Decision = decision, DecidedAt = decision == RecommendationDecision.Unseen ? null : new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        };
+        batch.Items.Add(item);
+        db.RecommendationItems.Add(item);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        return item;
+    }
+
+    private static WebApplicationFactory<Program> CreateDecisionFactory(ApplicationDbContext db, bool enableInterest = true, int expiryDays = 7) =>
+        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("ConnectionStrings:DefaultConnection", db.Database.GetConnectionString());
+            builder.UseSetting("Matching:StartRecommendationWorkerAtLaunch", "false");
+            builder.UseSetting("Matching:EnableRecommendationInterest", enableInterest.ToString());
+            builder.UseSetting("Contact:PendingExpiryDays", expiryDays.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        });
+
+    private static async Task<HttpClient> CreateDecisionClientAsync(WebApplicationFactory<Program> factory, Guid userId, bool includeAntiforgery = true)
+    {
+        var options = factory.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get(IdentityConstants.ApplicationScheme);
+        var now = DateTimeOffset.UtcNow;
+        var identity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], IdentityConstants.ApplicationScheme);
+        var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), new AuthenticationProperties { IssuedUtc = now, ExpiresUtc = now.AddHours(1) }, IdentityConstants.ApplicationScheme);
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        client.DefaultRequestHeaders.Add("Cookie", $"{options.Cookie.Name}={options.TicketDataFormat.Protect(ticket)}");
+        if (includeAntiforgery)
+        {
+            var token = await client.GetFromJsonAsync<AntiforgeryResponse>("/api/auth/antiforgery", TestContext.Current.CancellationToken);
+            Assert.NotNull(token);
+            Assert.False(string.IsNullOrEmpty(token.Token));
+            client.DefaultRequestHeaders.Add("RequestVerificationToken", token.Token);
+        }
+        return client;
+    }
+
+    private static Task<HttpResponseMessage> PostDecisionAsync(HttpClient client, Guid itemId, string action) =>
+        client.PostAsync($"/api/recommendations/{itemId:D}/{action}", null, TestContext.Current.CancellationToken);
+
+    private static async Task AssertDecisionProblemAsync(HttpResponseMessage response, string title)
+    {
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(title, json.RootElement.GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task WhenHistoricalItemIsInterestedThenScreeningExcludesItsCandidate()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, interested, _, item) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Interested);
+        var (eligible, question) = await CreateUserAsync(scope.ServiceProvider);
+        AddAnswer(db, eligible, question, "yes");
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var result = await CreateScreeningService(scope.ServiceProvider).ScreenAsync(viewer, TestContext.Current.CancellationToken);
+
+        Assert.True(result.ViewerIsEligible);
+        Assert.Equal(eligible.Id, Assert.Single(result.Candidates).CandidateUserId);
+        Assert.DoesNotContain(result.Candidates, candidate => candidate.CandidateUserId == interested.Id);
+        var persisted = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(RecommendationDecision.Interested, persisted.Decision);
+        Assert.Equal(item.DecidedAt, persisted.DecidedAt);
+    }
+
+    [Fact]
+    public async Task WhenInterestedItemIsAddedAfterScreeningThenBatchRechecksItUnderViewerLock()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (interested, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (eligible, _) = await CreateUserAsync(scope.ServiceProvider);
+        foreach (var user in new[] { viewer, interested, eligible })
+            AddAnswer(db, user, question, "yes");
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(timeout.Token);
+        await using var transaction = await connection.BeginTransactionAsync(timeout.Token);
+        await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@key, 0))", connection, transaction);
+        command.Parameters.AddWithValue("key", $"MeetCampus:recommendations:{viewer.Id:D}");
+        await command.ExecuteNonQueryAsync(timeout.Token);
+        await using var generationScope = services.CreateAsyncScope();
+        var generation = CreateBatchService(generationScope.ServiceProvider, 2, 2).CreateDailyBatchAsync(viewer, timeout.Token);
+        await using var monitor = new NpgsqlConnection(db.Database.GetConnectionString());
+        await monitor.OpenAsync(timeout.Token);
+        await using var waiting = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%pg_advisory_xact_lock%')", monitor);
+        while (!(bool)(await waiting.ExecuteScalarAsync(timeout.Token))!)
+            await Task.Delay(50, timeout.Token);
+
+        var now = DateTimeOffset.UtcNow;
+        var previous = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(now.UtcDateTime.AddDays(-1)), CreatedAt = now.AddDays(-1) };
+        var item = new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = interested.Id, Decision = RecommendationDecision.Interested, DecidedAt = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero) };
+        previous.Items.Add(item);
+        db.RecommendationBatches.Add(previous);
+        await db.SaveChangesAsync(timeout.Token);
+        await transaction.CommitAsync(timeout.Token);
+
+        Assert.Equal(BatchCreationStatus.Created, await generation);
+        var created = await db.RecommendationBatches.AsNoTracking().Include(current => current.Items)
+            .SingleAsync(current => current.ViewerUserId == viewer.Id && current.Id != previous.Id, timeout.Token);
+        Assert.Equal(eligible.Id, Assert.Single(created.Items).CandidateUserId);
+        var retained = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, timeout.Token);
+        Assert.Equal(RecommendationDecision.Interested, retained.Decision);
+        Assert.Equal(item.DecidedAt, retained.DecidedAt);
+    }
+
+    [Fact]
+    public async Task WhenPassAndBatchCreationCompeteThenTheyRespectTheUnseenLimit()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _, previous, item) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Unseen);
+        var (eligible, question) = await CreateUserAsync(scope.ServiceProvider);
+        AddAnswer(db, eligible, question, "yes");
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(timeout.Token);
+        await using var transaction = await connection.BeginTransactionAsync(timeout.Token);
+        await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@key, 0))", connection, transaction);
+        command.Parameters.AddWithValue("key", $"MeetCampus:recommendations:{viewer.Id:D}");
+        await command.ExecuteNonQueryAsync(timeout.Token);
+        await using var generationScope = services.CreateAsyncScope();
+        var decision = PostDecisionAsync(client, item.Id, "pass");
+        var generation = CreateBatchService(generationScope.ServiceProvider, 1, 1).CreateDailyBatchAsync(viewer, timeout.Token);
+        await using var monitor = new NpgsqlConnection(db.Database.GetConnectionString());
+        await monitor.OpenAsync(timeout.Token);
+        await using var waiting = new NpgsqlCommand("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%pg_advisory_xact_lock%'", monitor);
+        while ((long)(await waiting.ExecuteScalarAsync(timeout.Token))! < 2)
+            await Task.Delay(50, timeout.Token);
+        await transaction.CommitAsync(timeout.Token);
+
+        using var response = await decision;
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(BatchCreationStatus.Created, await generation);
+        var passed = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, timeout.Token);
+        Assert.Equal(RecommendationDecision.Passed, passed.Decision);
+        var currentBatch = await db.RecommendationBatches.AsNoTracking().Include(current => current.Items)
+            .SingleAsync(current => current.ViewerUserId == viewer.Id && current.Id != previous.Id, timeout.Token);
+        Assert.All(currentBatch.Items, current => Assert.Equal(eligible.Id, current.CandidateUserId));
+        Assert.True(await db.RecommendationItems.AsNoTracking().CountAsync(current =>
+            current.RecommendationBatch.ViewerUserId == viewer.Id && current.Decision == RecommendationDecision.Unseen, timeout.Token) <= 1);
+    }
+
+    [Fact]
+    public async Task WhenSaveAndPassRaceOnTheSameItemThenTheFinalDecisionIsPassed()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _, _, item) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Unseen);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+
+        var responses = await Task.WhenAll(PostDecisionAsync(client, item.Id, "save"), PostDecisionAsync(client, item.Id, "pass"));
+        using var save = responses[0];
+        using var pass = responses[1];
+        Assert.Equal(HttpStatusCode.OK, pass.StatusCode);
+        if (save.StatusCode == HttpStatusCode.Conflict)
+            await AssertDecisionProblemAsync(save, "already_decided");
+        else
+            Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+        var persisted = await db.RecommendationItems.AsNoTracking().SingleAsync(current => current.Id == item.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(RecommendationDecision.Passed, persisted.Decision);
+        Assert.NotNull(persisted.DecidedAt);
+    }
+
+    [Fact]
+    public async Task WhenIncomingInterestIsActiveThenSavingRemainsAllowedAndCardReflectsBothStates()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, candidate, _, item) = await CreateDecisionItemAsync(scope.ServiceProvider, RecommendationDecision.Unseen);
+        var now = DateTimeOffset.UtcNow;
+        db.ContactRequests.Add(new ContactRequest
+        {
+            Id = Guid.NewGuid(), SenderUserId = candidate.Id, RecipientUserId = viewer.Id,
+            SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId,
+            State = ContactState.Pending, CreatedAt = now, ExpiresAt = now.AddDays(1)
+        });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await using var factory = CreateDecisionFactory(db);
+        using var client = await CreateDecisionClientAsync(factory, viewer.Id);
+
+        using var response = await PostDecisionAsync(client, item.Id, "save");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var current = await client.GetAsync("/api/recommendations/current", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        var payload = await current.Content.ReadFromJsonAsync<RecommendationListResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(payload);
+        var card = Assert.Single(payload.Recommendations);
+        Assert.Equal(item.Id, card.ItemId);
+        Assert.True(card.IsSaved);
+        Assert.True(card.HasIncomingInterest);
+        var persisted = await db.RecommendationItems.AsNoTracking().SingleAsync(currentItem => currentItem.Id == item.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(RecommendationDecision.Saved, persisted.Decision);
     }
 }

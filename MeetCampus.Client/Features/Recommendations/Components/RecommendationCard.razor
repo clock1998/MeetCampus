@@ -1,0 +1,61 @@
+@using MeetCampus.Client.Features.Matching.Resources
+@using MeetCampus.Client.Features.Recommendations.Resources
+@using MeetCampus.Contracts.Features.Recommendations
+@using Microsoft.Extensions.Localization
+@inject IStringLocalizer<RecommendationsResource> L
+@inject IStringLocalizer<MatchingResource> MatchL
+
+<article class="card bg-base-200 border-base-300 space-y-4 border p-6 shadow-sm">
+    <h2 class="text-xl font-semibold">@MatchL[$"MatchLabel_{Card.MatchLabel}"]</h2>
+    @if (Card.IsSaved)
+    {
+        <p class="badge">@L["Saved"]</p>
+    }
+    @if (Card.HasIncomingInterest)
+    {
+        <p class="text-base-content">@L["Incoming"]</p>
+    }
+    <p>@L["Coverage", Card.Coverage.ToString("P0")]</p>
+    @if (!string.IsNullOrWhiteSpace(Card.SchoolName))
+    {
+        <p>@L["School", Card.SchoolName]</p>
+    }
+    @if (Card.CategoryNames.Count > 0)
+    {
+        <div>
+            <h3 class="font-semibold">@L["Categories"]</h3>
+            <ul>
+                @foreach (var category in Card.CategoryNames)
+                {
+                    <li>@category</li>
+                }
+            </ul>
+        </div>
+    }
+    <div class="flex flex-wrap gap-2">
+        @if (!Card.IsSaved)
+        {
+            <button type="button" class="btn btn-primary" disabled="@Busy" @onclick="() => Save.InvokeAsync(Card.ItemId)">@L["Save"]</button>
+        }
+        @if (!confirmingPass)
+        {
+            <button type="button" class="btn btn-outline" disabled="@Busy" @onclick="() => confirmingPass = true">@L["Pass"]</button>
+        }
+        else
+        {
+            <div class="space-y-2">
+                <p>@L["ConfirmPass"]</p>
+                <button type="button" class="btn btn-error" disabled="@Busy" @onclick="() => Pass.InvokeAsync(Card.ItemId)">@L["Confirm"]</button>
+                <button type="button" class="btn btn-ghost" disabled="@Busy" @onclick="() => confirmingPass = false">@L["Cancel"]</button>
+            </div>
+        }
+    </div>
+</article>
+
+@code {
+    [Parameter, EditorRequired] public RecommendationCardResponse Card { get; set; } = default!;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<Guid> Save { get; set; }
+    [Parameter] public EventCallback<Guid> Pass { get; set; }
+    private bool confirmingPass;
+}

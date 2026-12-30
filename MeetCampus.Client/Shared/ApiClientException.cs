@@ -51,4 +51,6 @@ public sealed class ApiClientException : Exception
             "The API returned an empty response body.",
             statusCode: statusCode);
     }
+
+    public static ApiClientException FromInvalidResponse(string message) => new(message);
 }

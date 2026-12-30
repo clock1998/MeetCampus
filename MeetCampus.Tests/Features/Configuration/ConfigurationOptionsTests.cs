@@ -17,11 +17,25 @@ public sealed class ConfigurationOptionsTests
     }
 
     [Fact]
+    public void WhenMatchingDefaultsAreUsedThenRecommendationInterestIsDisabled()
+    {
+        Assert.False(new MatchingOptions().EnableRecommendationInterest);
+    }
+
+    [Fact]
     public void WhenMatchingLimitsAreContradictoryThenValidationFails()
     {
         var options = new MatchingOptions { NewRecommendationsPerUserPerDay = 10, MaxUnseenRecommendations = 9 };
 
         AssertInvalid(options);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1001)]
+    public void WhenSavedRecommendationLimitIsOutsideAllowedRangeThenValidationFails(int limit)
+    {
+        AssertInvalid(new MatchingOptions { MaxSavedRecommendations = limit });
     }
 
     [Fact]

@@ -1,0 +1,35 @@
+@baseUrl = https://localhost:7155
+@itemId = 00000000-0000-0000-0000-000000000001
+# Copy the signed-in application cookie as name=value after signing in.
+@authCookie = REPLACE_WITH_APPLICATION_COOKIE
+# After requesting a token below, copy its antiforgery cookie and JSON token here.
+@antiforgeryCookie = REPLACE_WITH_ANTIFORGERY_COOKIE
+@requestToken = REPLACE_WITH_REQUEST_TOKEN
+
+### Get a request token for the signed-in user
+GET {{baseUrl}}/api/auth/antiforgery
+Cookie: {{authCookie}}
+
+### Save an owned current recommendation
+POST {{baseUrl}}/api/recommendations/{{itemId}}/save
+Cookie: {{authCookie}}; {{antiforgeryCookie}}
+RequestVerificationToken: {{requestToken}}
+
+### Pass an owned current recommendation
+POST {{baseUrl}}/api/recommendations/{{itemId}}/pass
+Cookie: {{authCookie}}; {{antiforgeryCookie}}
+RequestVerificationToken: {{requestToken}}
+
+### Show interest in an owned current recommendation (disabled by default; enable only in isolated tests until Phase 7)
+POST {{baseUrl}}/api/recommendations/{{itemId}}/interest
+Cookie: {{authCookie}}; {{antiforgeryCookie}}
+RequestVerificationToken: {{requestToken}}
+
+### Permanently pass unavailable saved items (no candidate details are returned)
+POST {{baseUrl}}/api/recommendations/clear-unavailable-saved
+Cookie: {{authCookie}}; {{antiforgeryCookie}}
+RequestVerificationToken: {{requestToken}}
+
+### A decision without an antiforgery token is rejected
+POST {{baseUrl}}/api/recommendations/{{itemId}}/save
+Cookie: {{authCookie}}

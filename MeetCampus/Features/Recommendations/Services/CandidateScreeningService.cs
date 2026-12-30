@@ -52,7 +52,8 @@ public sealed class CandidateScreeningService(
                 && !excludedCandidateIds.Any(item => item.CandidateUserId == candidate.Id
                     && (item.Decision == RecommendationDecision.Unseen
                         || item.Decision == RecommendationDecision.Saved
-                        || item.Decision == RecommendationDecision.Passed)))
+                        || item.Decision == RecommendationDecision.Passed
+                        || item.Decision == RecommendationDecision.Interested)))
             .Select(candidate => new
             {
                 candidate.Id,
