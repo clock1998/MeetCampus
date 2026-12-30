@@ -3,6 +3,7 @@ using MeetCampus.Data;
 using MeetCampus.Data.Matching;
 using MeetCampus.Data.User;
 using MeetCampus.Features.Account.Services;
+using MeetCampus.Features.Matching.Helpers;
 using MeetCampus.Features.Matching.Models;
 using MeetCampus.Features.Matching.Services;
 using MeetCampus.Shared;
@@ -18,9 +19,11 @@ public sealed class RecommendationRetrievalService(
 {
     public async Task<RecommendationListResponse> GetCurrentAsync(
         ApplicationUser viewer,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string culture = "en")
     {
         ArgumentNullException.ThrowIfNull(viewer);
+        var isFrench = CultureHelper.IsFrenchCulture(culture);
 
         var viewerEligibility = await accountEligibilityService.GetEligibilityAsync(viewer, cancellationToken);
         if (!viewerEligibility.IsEligibleForDiscoverability)
@@ -53,15 +56,7 @@ public sealed class RecommendationRetrievalService(
             cancellationToken.ThrowIfCancellationRequested();
 
             var now = timeProvider.GetUtcNow();
-            var hasContactHistory = await dbContext.ContactRequests.AsNoTracking()
-                .BlockingHistory(viewer.Id, now)
-                .AnyAsync(request => request.SenderUserId == item.CandidateUserId
-                    || request.RecipientUserId == item.CandidateUserId, cancellationToken);
-
-            var pairStatus = await matchEligibilityService.GetStatusAsync(viewer.Id, item.CandidateUserId, cancellationToken);
-            var pairIsSafe = !hasContactHistory && pairStatus == MatchEvaluationStatus.Completed;
-
-            if (!pairIsSafe)
+            if (!await IsPairSafeAsync(viewer.Id, item.CandidateUserId, now, cancellationToken))
             {
                 if (item.Decision == RecommendationDecision.Unseen)
                     invalidUnseen.Add(item);
@@ -79,7 +74,7 @@ public sealed class RecommendationRetrievalService(
                 .Where(reference => reference.QuestionCategory is not null)
                 .OrderBy(reference => reference.SortOrder)
                 .ThenBy(reference => reference.QuestionCategoryId)
-                .Select(reference => CultureHelper.IsFrenchCulture()
+                .Select(reference => isFrench
                     ? reference.QuestionCategory.NameFr
                     : reference.QuestionCategory.NameEn)
                 .Where(name => !string.IsNullOrWhiteSpace(name))
@@ -93,8 +88,7 @@ public sealed class RecommendationRetrievalService(
 
             cards.Add(new RecommendationCardResponse(
                 item.Id,
-                item.CandidateUserId,
-                GetMatchLabel(item.CompatibilityScore).ToString(),
+                MatchLabelHelper.GetMatchLabel(item.CompatibilityScore).ToString(),
                 item.EvidenceCoverage,
                 categoryNames,
                 profile.School?.Name,
@@ -102,21 +96,43 @@ public sealed class RecommendationRetrievalService(
         }
 
         if (invalidUnseen.Count > 0)
-        {
-            var trackedItems = await dbContext.RecommendationItems
-                .Where(item => invalidUnseen.Select(invalid => invalid.Id).Contains(item.Id))
-                .ToListAsync(cancellationToken);
-            dbContext.RecommendationItems.RemoveRange(trackedItems);
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
+            await RemoveInvalidUnseenAsync(viewer, invalidUnseen.Select(item => item.Id).ToArray(), cancellationToken);
 
         return new RecommendationListResponse(true, cards);
     }
 
-    private static MatchLabel GetMatchLabel(decimal score) => score switch
+    private async Task<bool> IsPairSafeAsync(Guid viewerId, Guid candidateId, DateTimeOffset now, CancellationToken cancellationToken) =>
+        !await dbContext.ContactRequests.AsNoTracking()
+            .BlockingHistory(viewerId, now)
+            .AnyAsync(request => request.SenderUserId == candidateId || request.RecipientUserId == candidateId, cancellationToken)
+        && await matchEligibilityService.GetStatusAsync(viewerId, candidateId, cancellationToken) == MatchEvaluationStatus.Completed;
+
+    private async Task RemoveInvalidUnseenAsync(ApplicationUser viewer, Guid[] itemIds, CancellationToken cancellationToken)
     {
-        >= 80m => MatchLabel.Strong,
-        >= 60m => MatchLabel.Good,
-        _ => MatchLabel.Potential
-    };
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await RecommendationViewerLock.AcquireAsync(dbContext, viewer.Id, cancellationToken);
+        var currentViewer = await dbContext.Users.AsNoTracking().SingleOrDefaultAsync(user => user.Id == viewer.Id, cancellationToken);
+        if (currentViewer is null || !(await accountEligibilityService.GetEligibilityAsync(currentViewer, cancellationToken)).IsEligibleForDiscoverability)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+
+        var items = await dbContext.RecommendationItems.AsNoTracking()
+            .Where(item => itemIds.Contains(item.Id) && item.RecommendationBatch.ViewerUserId == viewer.Id
+                && item.Decision == RecommendationDecision.Unseen)
+            .ToListAsync(cancellationToken);
+        foreach (var item in items)
+        {
+            if (!await IsPairSafeAsync(viewer.Id, item.CandidateUserId, timeProvider.GetUtcNow(), cancellationToken)
+                || !await dbContext.UserProfiles.AsNoTracking().AnyAsync(profile => profile.ApplicationUserId == item.CandidateUserId, cancellationToken))
+            {
+                await dbContext.RecommendationItems
+                    .Where(current => current.Id == item.Id && current.RecommendationBatch.ViewerUserId == viewer.Id
+                        && current.Decision == RecommendationDecision.Unseen)
+                    .ExecuteDeleteAsync(cancellationToken);
+            }
+        }
+        await transaction.CommitAsync(cancellationToken);
+    }
 }

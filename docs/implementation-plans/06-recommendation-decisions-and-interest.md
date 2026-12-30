@@ -36,14 +36,12 @@ This replaces the earlier Phase 5 rule that excluded all contact history.
 - `RecipientCapacityReached` remains in the account status to explain why generation is paused. `IsEligibleForDiscoverability` excludes this flag, while `IsEligibleForRecommendationGeneration` includes it. The obsolete `RemoveRecipientFromDiscoverabilityAtCapacity` setting is removed.
 - The count continues to include requests in every state created in the past seven days, using `Contact:MaxInboundPerRolling7Days` as the threshold. Other eligibility and safety rules remain in force.
 
-### 3. Smaller gaps in the list API
-- Deleting invalid unseen items must use the same per-viewer lock as batch creation.
-- The server does not set the request language, so category names are not reliably French. Accept `?culture=en|fr`, as the questionnaire API does, and pass it to `CultureHelper`.
-- Return the match label as a code (`Potential`, `Good`, `Strong`) and translate it in the client.
-- Remove `CandidateUserId` from the card. Actions use the item ID.
-- Remove the duplicate `Cards`/`Items` properties.
-- Keep the label thresholds in one place, shared with `MatchExplanationService`.
-- Add the missing Phase 5 retrieval tests.
+### 3. List API gaps: implemented
+- Invalid unseen cleanup uses the same transaction-scoped viewer lock as batch creation, then reloads and rechecks the viewer, item decision, and pair before deletion. Unsafe saved items remain stored but hidden.
+- `GET api/recommendations` and `/current` accept `?culture=en|fr` (default `en`); unsupported cultures return 400. Category names use that language rather than the server's UI culture.
+- Cards return the `Potential`, `Good`, or `Strong` label code using `MatchLabelHelper`, shared with `MatchExplanationService`. The future client should translate these codes with `MatchingResource`.
+- Cards use the recommendation item ID, not the candidate user ID. `Recommendations` is the only list property.
+- PostgreSQL and HTTP tests cover retrieval, localization, privacy, ownership, and cleanup coordination.
 
 ## Decision rules
 

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Text.Json;
 using MeetCampus.Configuration;
 using MeetCampus.Contracts.Features.Administration;
 using MeetCampus.Contracts.Features.Auth;
@@ -119,7 +120,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         if (expectedVisible)
         {
             var card = Assert.Single(result.Recommendations);
-            Assert.Equal(candidate.Id, card.CandidateUserId);
+            Assert.Equal(Assert.Single(batch.Items).Id, card.ItemId);
             Assert.True(card.HasIncomingInterest);
             Assert.True(await db.RecommendationItems.AnyAsync(TestContext.Current.CancellationToken));
         }
@@ -171,7 +172,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         var retrieval = new RecommendationRetrievalService(db, account, new MatchEligibilityService(db, account), clock);
 
         var result = await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken);
-        Assert.Equal(new[] { ordinary.Id, saved.Id }, result.Recommendations.Select(card => card.CandidateUserId));
+        Assert.Equal(batch.Items.Where(item => item.CandidateUserId != conflicting.Id).OrderBy(item => item.SortOrder).Select(item => item.Id), result.Recommendations.Select(card => card.ItemId));
         Assert.False(result.Recommendations[0].HasIncomingInterest);
         Assert.True(result.Recommendations[1].HasIncomingInterest);
         Assert.False(await db.RecommendationItems.AnyAsync(item => item.CandidateUserId == conflicting.Id, TestContext.Current.CancellationToken));
@@ -195,7 +196,12 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
             State = ContactState.Pending, CreatedAt = now, ExpiresAt = now.AddDays(1)
         });
         var batch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(now.UtcDateTime), CreatedAt = now };
-        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = candidate.Id, Decision = RecommendationDecision.Unseen });
+        var item = new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = candidate.Id, Decision = RecommendationDecision.Unseen, CompatibilityScore = 80m, EvidenceCoverage = 1m };
+        item.ExplanationCategories.Add(new RecommendationExplanationCategory { QuestionCategoryId = question.CategoryId, SortOrder = 0 });
+        batch.Items.Add(item);
+        var category = await db.QuestionCategories.SingleAsync(category => category.Id == question.CategoryId, TestContext.Current.CancellationToken);
+        category.NameEn = "Interests";
+        category.NameFr = "Interets";
         db.RecommendationBatches.Add(batch);
         await AddInboundRequestsAsync(db, viewer.Id, 4, now);
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
@@ -222,8 +228,143 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         var payload = await response.Content.ReadFromJsonAsync<RecommendationListResponse>(TestContext.Current.CancellationToken);
         Assert.NotNull(payload);
         var card = Assert.Single(payload.Recommendations);
-        Assert.Equal(candidate.Id, card.CandidateUserId);
+        Assert.Equal(item.Id, card.ItemId);
         Assert.True(card.HasIncomingInterest);
+        Assert.Equal("Strong", card.MatchLabel);
+        Assert.Equal(new[] { "Interests" }, card.CategoryNames);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var root = json.RootElement;
+        Assert.Equal(new[] { "isAvailable", "recommendations" }, root.EnumerateObject().Select(property => property.Name).Order().ToArray());
+        Assert.Equal(new[] { "categoryNames", "coverage", "hasIncomingInterest", "itemId", "matchLabel", "schoolName" }, root.GetProperty("recommendations")[0].EnumerateObject().Select(property => property.Name).Order().ToArray());
+        Assert.DoesNotContain(candidate.Id.ToString(), root.GetRawText(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(candidate.Email!, root.GetRawText(), StringComparison.OrdinalIgnoreCase);
+
+        using var frenchResponse = await client.GetAsync("/api/recommendations?culture=fr", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, frenchResponse.StatusCode);
+        var french = await frenchResponse.Content.ReadFromJsonAsync<RecommendationListResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(french);
+        Assert.Equal(new[] { "Interets" }, Assert.Single(french.Recommendations).CategoryNames);
+        using var unsupportedResponse = await client.GetAsync("/api/recommendations/current?culture=de", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, unsupportedResponse.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("saved")]
+    [InlineData("safe")]
+    [InlineData("viewer-ineligible")]
+    [InlineData("unchanged")]
+    public async Task WhenCleanupWaitsForViewerLockThenItRechecksCurrentState(string change)
+    {
+        using var services = await CreateServicesAsync();
+        await using var setup = services.CreateAsyncScope();
+        var db = setup.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(setup.ServiceProvider);
+        var (candidate, _) = await CreateUserAsync(setup.ServiceProvider);
+        AddAnswer(db, viewer, question, "yes");
+        AddAnswer(db, candidate, question, "yes");
+        var block = new UserBlock { Id = Guid.NewGuid(), BlockerUserId = candidate.Id, BlockedUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow };
+        db.UserBlocks.Add(block);
+        var batch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(DateTime.UtcNow), CreatedAt = DateTimeOffset.UtcNow };
+        var item = new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = candidate.Id, Decision = RecommendationDecision.Unseen };
+        batch.Items.Add(item);
+        db.RecommendationBatches.Add(batch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(TestContext.Current.CancellationToken);
+        await using var lockCommand = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@key, 0))", connection, transaction);
+        lockCommand.Parameters.AddWithValue("key", $"MeetCampus:recommendations:{viewer.Id:D}");
+        await lockCommand.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        await using var retrievalScope = services.CreateAsyncScope();
+        var retrievalDb = retrievalScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var account = retrievalScope.ServiceProvider.GetRequiredService<AccountEligibilityService>();
+        var retrieval = new RecommendationRetrievalService(retrievalDb, account, new MatchEligibilityService(retrievalDb, account), TimeProvider.System);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var pending = retrieval.GetCurrentAsync(viewer, timeout.Token);
+        await using var monitor = new NpgsqlConnection(db.Database.GetConnectionString());
+        await monitor.OpenAsync(timeout.Token);
+        await using var waiting = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%pg_advisory_xact_lock%')", monitor);
+        while (!(bool)(await waiting.ExecuteScalarAsync(timeout.Token))!)
+            await Task.Delay(50, timeout.Token);
+
+        if (change == "saved")
+            item.Decision = RecommendationDecision.Saved;
+        else if (change == "safe")
+            db.UserBlocks.Remove(block);
+        else if (change == "viewer-ineligible")
+            (await db.AccountLifecycles.SingleAsync(lifecycle => lifecycle.ApplicationUserId == viewer.Id, timeout.Token)).DiscoverabilityOptIn = false;
+        await db.SaveChangesAsync(timeout.Token);
+        await transaction.CommitAsync(timeout.Token);
+
+        Assert.Empty((await pending).Recommendations);
+        var persisted = await db.RecommendationItems.AsNoTracking().SingleOrDefaultAsync(current => current.Id == item.Id, timeout.Token);
+        if (change == "unchanged")
+            Assert.Null(persisted);
+        else
+        {
+            Assert.NotNull(persisted);
+            Assert.Equal(change == "saved" ? RecommendationDecision.Saved : RecommendationDecision.Unseen, persisted.Decision);
+        }
+    }
+
+    [Fact]
+    public async Task WhenReadingRecommendationsThenOnlyOwnCurrentItemsAreReturnedWithCorrectLabelBoundaries()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (otherViewer, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (first, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (second, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (third, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (fourth, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (passed, _) = await CreateUserAsync(scope.ServiceProvider);
+        foreach (var user in new[] { viewer, otherViewer, first, second, third, fourth, passed })
+            AddAnswer(db, user, question, "yes");
+        var now = DateTimeOffset.UtcNow;
+        var batch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(now.UtcDateTime), CreatedAt = now };
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = first.Id, SortOrder = 0, Decision = RecommendationDecision.Unseen, CompatibilityScore = 59.99m });
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = second.Id, SortOrder = 1, Decision = RecommendationDecision.Saved, CompatibilityScore = 60m });
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = third.Id, SortOrder = 2, Decision = RecommendationDecision.Unseen, CompatibilityScore = 79.99m });
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = fourth.Id, SortOrder = 3, Decision = RecommendationDecision.Saved, CompatibilityScore = 80m });
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = passed.Id, SortOrder = 4, Decision = RecommendationDecision.Passed, CompatibilityScore = 100m });
+        db.RecommendationBatches.Add(batch);
+        var otherBatch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = otherViewer.Id, BatchDate = DateOnly.FromDateTime(now.UtcDateTime), CreatedAt = now };
+        otherBatch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = viewer.Id, Decision = RecommendationDecision.Unseen });
+        db.RecommendationBatches.Add(otherBatch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var account = scope.ServiceProvider.GetRequiredService<AccountEligibilityService>();
+        var retrieval = new RecommendationRetrievalService(db, account, new MatchEligibilityService(db, account), TimeProvider.System);
+
+        var response = await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.True(response.IsAvailable);
+        Assert.Equal(batch.Items.Where(item => item.Decision != RecommendationDecision.Passed).OrderBy(item => item.SortOrder).Select(item => item.Id), response.Recommendations.Select(card => card.ItemId));
+        Assert.Equal(new[] { "Potential", "Good", "Good", "Strong" }, response.Recommendations.Select(card => card.MatchLabel));
+        Assert.DoesNotContain(response.Recommendations, card => card.ItemId == Assert.Single(otherBatch.Items).Id);
+    }
+
+    [Fact]
+    public async Task WhenSavedRecommendationIsBlockedThenItIsHiddenButNotDeleted()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (candidate, _) = await CreateUserAsync(scope.ServiceProvider);
+        AddAnswer(db, viewer, question, "yes");
+        AddAnswer(db, candidate, question, "yes");
+        db.UserBlocks.Add(new UserBlock { Id = Guid.NewGuid(), BlockerUserId = viewer.Id, BlockedUserId = candidate.Id, CreatedAt = DateTimeOffset.UtcNow });
+        var batch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(DateTime.UtcNow), CreatedAt = DateTimeOffset.UtcNow };
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = candidate.Id, Decision = RecommendationDecision.Saved });
+        db.RecommendationBatches.Add(batch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var account = scope.ServiceProvider.GetRequiredService<AccountEligibilityService>();
+        var retrieval = new RecommendationRetrievalService(db, account, new MatchEligibilityService(db, account), TimeProvider.System);
+
+        Assert.Empty((await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken)).Recommendations);
+        Assert.True(await db.RecommendationItems.AnyAsync(item => item.Decision == RecommendationDecision.Saved, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -264,7 +405,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         Assert.True(await matching.IsEligibleForMatchingAsync(viewer, requester, TestContext.Current.CancellationToken));
         var current = await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken);
         Assert.True(current.IsAvailable);
-        Assert.Equal(new[] { requester.Id, saved.Id }, current.Recommendations.Select(card => card.CandidateUserId));
+        Assert.Equal(batch.Items.OrderBy(item => item.SortOrder).Select(item => item.Id), current.Recommendations.Select(card => card.ItemId));
         Assert.True(current.Recommendations[0].HasIncomingInterest);
         Assert.False(current.Recommendations[1].HasIncomingInterest);
         Assert.Equal(BatchCreationStatus.ViewerIneligible, await batchService.CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken));
@@ -361,7 +502,8 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         Assert.Equal(candidate.Id, Assert.Single(screening.Candidates).CandidateUserId);
         Assert.Equal(BatchCreationStatus.Created, await CreateBatchService(scope.ServiceProvider, 1, 1).CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken));
         var retrieval = new RecommendationRetrievalService(db, account, new MatchEligibilityService(db, account), TimeProvider.System);
-        Assert.Equal(candidate.Id, Assert.Single((await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken)).Recommendations).CandidateUserId);
+        var expectedItemId = await db.RecommendationItems.Where(item => item.CandidateUserId == candidate.Id).Select(item => item.Id).SingleAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(expectedItemId, Assert.Single((await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken)).Recommendations).ItemId);
 
         var lifecycle = await db.AccountLifecycles.SingleAsync(item => item.ApplicationUserId == candidate.Id, TestContext.Current.CancellationToken);
         lifecycle.DiscoverabilityOptIn = false;

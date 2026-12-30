@@ -34,7 +34,7 @@ public sealed class RecommendationBatchService(
             return BatchCreationStatus.ViewerIneligible;
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
-        await LockViewerAsync(viewerId, cancellationToken);
+        await RecommendationViewerLock.AcquireAsync(dbContext, viewerId, cancellationToken);
 
         var now = timeProvider.GetUtcNow();
         var batchDate = DateOnly.FromDateTime(now.UtcDateTime);
@@ -90,14 +90,6 @@ public sealed class RecommendationBatchService(
             .SingleOrDefaultAsync(user => user.Id == viewerId, cancellationToken);
         return viewer is not null
             && (await accountEligibilityService.GetEligibilityAsync(viewer, cancellationToken)).IsEligibleForRecommendationGeneration;
-    }
-
-    // Serialize cooperating batch operations per viewer until the transaction commits or rolls back.
-    private async Task LockViewerAsync(Guid viewerId, CancellationToken cancellationToken)
-    {
-        var lockKey = $"MeetCampus:recommendations:{viewerId:D}";
-        await dbContext.Database.ExecuteSqlAsync(
-            $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0))", cancellationToken);
     }
 
     private Task<bool> BatchExistsAsync(Guid viewerId, DateOnly batchDate, CancellationToken cancellationToken) =>

@@ -1,12 +1,14 @@
-using System.Globalization;
-
 namespace MeetCampus.Shared;
 
 internal static class CultureHelper
 {
-    internal static bool IsFrenchCulture()
+    internal static bool IsSupportedCulture(string? culture) => culture is "en" or "fr";
+
+    internal static bool IsFrenchCulture(string culture)
     {
-        var culture = CultureInfo.CurrentUICulture;
-        return culture.TwoLetterISOLanguageName.Equals("fr", StringComparison.OrdinalIgnoreCase);
+        if (!IsSupportedCulture(culture))
+            throw new ArgumentException("Supported cultures are 'en' and 'fr'.", nameof(culture));
+
+        return culture == "fr";
     }
 }

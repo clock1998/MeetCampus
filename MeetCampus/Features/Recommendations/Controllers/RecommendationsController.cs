@@ -2,6 +2,7 @@ using MeetCampus.Contracts.Features.Recommendations;
 using MeetCampus.Data.User;
 using MeetCampus.Features.Account.Services;
 using MeetCampus.Features.Recommendations.Services;
+using MeetCampus.Shared;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -31,13 +32,16 @@ public sealed class RecommendationsController(
     [HttpGet]
     [HttpGet("current")]
     public async Task<ActionResult<RecommendationListResponse>> GetCurrentAsync(
-        CancellationToken cancellationToken)
+        [FromQuery] string culture = "en",
+        CancellationToken cancellationToken = default)
     {
         var user = await userManager.GetUserAsync(User);
         if (user is null)
             return Unauthorized();
+        if (!CultureHelper.IsSupportedCulture(culture))
+            return BadRequest(new ProblemDetails { Title = "Unsupported recommendation culture", Detail = "Supported cultures are 'en' and 'fr'." });
 
-        var response = await retrievalService.GetCurrentAsync(user, cancellationToken);
+        var response = await retrievalService.GetCurrentAsync(user, cancellationToken, culture);
         return Ok(response);
     }
 }

@@ -1,3 +1,4 @@
+using MeetCampus.Features.Matching.Helpers;
 using MeetCampus.Features.Matching.Models;
 
 namespace MeetCampus.Features.Matching.Services;
@@ -38,12 +39,7 @@ public static class MatchExplanationService
             }
         }
 
-        var label = score.Score switch
-        {
-            >= 80m => MatchLabel.Strong,
-            >= 60m => MatchLabel.Good,
-            _ => MatchLabel.Potential
-        };
+        var label = MatchLabelHelper.GetMatchLabel(score.Score.Value);
         var explanations = qualifyingCategories
             .OrderBy(category => category.SortOrder)
             .ThenBy(category => category.Code, StringComparer.Ordinal)

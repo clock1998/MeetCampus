@@ -4,10 +4,10 @@
 Generate a small daily set of recommendations for eligible members, then provide a safe API for retrieving it. Safety and account eligibility take priority over compatibility.
 
 ## Current state
-- Phase 4 account and pair eligibility, compatibility evaluation, scoring, and generic explanations are connected to a server-side screening and batch creation service. A worker and list API are not yet implemented.
+- Phase 4 account and pair eligibility, compatibility evaluation, scoring, and generic explanations are connected to server-side screening, batch creation, the worker, and the list API.
 - All questionnaire questions are required. Missing, invalid, or outdated answers prevent scoring; an unavailable score is not a match.
-- `RecommendationBatch` and `RecommendationItem` include a unique viewer/date index and selected score, coverage, decision, item ordering, and ordered explanation-category references. Item ordering needs a user-managed migration.
-- A sequential hosted worker scans opted-in active accounts at startup and retries missing daily batches on a configurable interval. The recommendation API still only reports availability; there is no list endpoint or decision flow yet.
+- `RecommendationBatch` and `RecommendationItem` include a unique viewer/date index and selected score, coverage, decision, item ordering, and ordered explanation-category references.
+- When enabled, a sequential hosted worker scans opted-in active accounts at startup and retries missing daily batches on a configurable interval. The recommendation API reports availability and returns current cards; decision operations are not implemented yet.
 - Phase 4 rejected scoring versions and evaluation history. Follow that later decision rather than older conflicting versioning requirements in `mvp-spec.md`.
 - The user manages EF migrations. Verify the existing model's migration status before testing; do not generate or edit migration files unless explicitly requested.
 
@@ -37,7 +37,7 @@ Generate a small daily set of recommendations for eligible members, then provide
 
 **Outcome:** A completed run respects the daily and unseen limits, including concurrent runs.
 
-**Implementation notes:** `RecommendationBatchService` scores before acquiring a transaction-scoped PostgreSQL advisory lock keyed by viewer. It counts all existing unseen items, including those that may have become ineligible; saved items do not count. Batch creation does not remove existing items, so ineligible unseen items can consume capacity until a separate cleanup is implemented. Any unseen-item cleanup must acquire the same lock before changing the unseen set. Before saving, it rechecks eligibility and contact history and compares the current scoring inputs with an in-memory fingerprint from screening; changed inputs are skipped rather than saving a stale score. Active incoming requests are prioritized, followed by unrounded score descending and the .NET `Guid` ascending comparison.
+**Implementation notes:** `RecommendationBatchService` scores before acquiring a transaction-scoped PostgreSQL advisory lock keyed by viewer. It counts all existing unseen items, including those that may have become ineligible; saved items do not count. Retrieval cleans invalid unseen items under the same viewer lock and rechecks their state before deletion. Before saving, batch creation rechecks eligibility and contact history and compares the current scoring inputs with an in-memory fingerprint from screening; changed inputs are skipped rather than saving a stale score. Active incoming requests are prioritized, followed by unrounded score descending and the .NET `Guid` ascending comparison.
 
 **User-managed migration required:** `RecommendationItem.SortOrder` and its unique `(RecommendationBatchId, SortOrder)` index are not in the existing migration snapshot. A migration must add the column, backfill distinct order values within each existing batch before creating the unique index, and then apply the index. Existing items can be backfilled by stored score descending and candidate ID ascending; that cannot recover distinctions lost when earlier scores were persisted. The migration consistency test will fail until the migration is created and applied. Tests using `EnsureCreated` exercise the current model but do not validate that migration.
 
@@ -65,8 +65,8 @@ Generate a small daily set of recommendations for eligible members, then provide
 
 1. Add response contracts under `MeetCampus.Contracts/Features/Recommendations/` and an authorized endpoint in `RecommendationsController`. Resolve the viewer from the authenticated identity; never accept a viewer ID from the client or return database entities.
 2. Recheck the viewer's eligibility. If ineligible, return a safe availability result without candidate information and retain existing items. The existing own-account eligibility endpoint can explain the viewer's own required actions.
-3. Recheck current pair eligibility, blocks, intent, and contact history before returning each item. Remove invalid unseen items from the unseen set permanently and hide invalid saved items. Do not reveal whether the reason was a block, incomplete answers, moderation, or another restriction. Repeat safety checks in future profile, image, and decision endpoints.
-4. Return the item ID, minimum approved card fields, qualitative match label, coverage, and generic category names. Derive the label from the stored score using Phase 4 thresholds. Never return the score, private answers, detailed failure flags, storage keys, or credentials. Decide exact card fields before defining the contract; current profile models have no dedicated public display-name field.
+3. Recheck current pair eligibility, blocks, intent, and contact history before returning each item. Under the viewer lock, recheck invalid unseen items before deleting them; hide invalid saved items. Do not reveal whether the reason was a block, incomplete answers, moderation, or another restriction. Repeat safety checks in future profile, image, and decision endpoints.
+4. Return the item ID, qualitative label code, coverage, localized generic category names, school name, and incoming-interest flag. The list endpoints accept `culture=en|fr`, default to English, and reject unsupported cultures. Never return candidate IDs, scores, private answers, detailed failure flags, storage keys, or credentials. Current profile models have no dedicated public display-name field.
 5. If cards include an image, authorize image access for the viewer and current pair. Do not reuse an owner-only endpoint or issue long-lived public URLs. Reuse the existing server-side Garage storage service.
 6. Keep the API finite and viewer-scoped. Phase 6 owns the typed WASM recommendation client, recommendation page, and pass/save/interest operations.
 
@@ -79,5 +79,5 @@ Generate a small daily set of recommendations for eligible members, then provide
 - Build the affected projects and solution; run relevant tests. Describe required model/schema changes for the user-managed migration; do not generate it.
 
 ## Open implementation decisions
-- Choose the exact minimal card fields and localization before defining the response. Do not infer a public display name from an email address.
-- Decide the scheduler retry interval, bounded work size, and endpoint rate limit before implementing those pieces. These are operational settings, not ranking signals.
+- Do not infer a public display name from an email address; adding a display name remains separate work.
+- Decide a bounded work size and endpoint rate limit. These are operational settings, not ranking signals.
