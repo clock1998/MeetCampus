@@ -10,6 +10,8 @@ public sealed class UserProfile
     public Guid ApplicationUserId { get; set; }
     public ApplicationUser ApplicationUser { get; set; } = default!;
 
+    public required string DisplayName { get; set; }
+
     public List<UserProfileImage>? ProfileImages  { get; set; } = null;
 
     public Guid? GenderId { get; set; }

@@ -5,6 +5,7 @@ using MeetCampus.Data.Contact;
 using MeetCampus.Data.Questionnaire;
 using MeetCampus.Data.Safety;
 using MeetCampus.Data.User;
+using MeetCampus.Features.Profile.Services;
 using MeetCampus.Features.Questionnaire.Services;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -27,6 +28,8 @@ public sealed class AccountEligibilityService(
 
         var lifecycle = await GetLifecycleAsync(userId, cancellationToken);
         var profile = await GetProfileAsync(userId, cancellationToken);
+        if (profile is not null && string.IsNullOrWhiteSpace(profile.DisplayName) && !string.IsNullOrWhiteSpace(user.Email))
+            profile.DisplayName = ProfileDisplayName.Resolve(null, user.Email);
         var isProfileComplete = IsProfileComplete(profile);
         var hasUploadedProfileImage = await HasUploadedProfileImageAsync(profile, cancellationToken);
         var hasCompletedRequiredQuestions = await HasCompletedRequiredQuestionsAsync(userId, cancellationToken);
@@ -73,6 +76,7 @@ public sealed class AccountEligibilityService(
 
     /// <summary>Checks the required profile details and intentions.</summary>
     public bool IsProfileComplete(UserProfile? profile) => profile is not null
+            && !string.IsNullOrWhiteSpace(profile.DisplayName)
             && profile.StudyDomainId != Guid.Empty
             && profile.SchoolId != Guid.Empty
             && profile.LanguageId != Guid.Empty

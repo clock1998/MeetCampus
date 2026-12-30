@@ -4,6 +4,10 @@ namespace MeetCampus.Contracts.Features.Profile;
 
 public sealed record UserProfileSetupForm
 {
+    [Required(ErrorMessage = "ProfileSetup_Required_DisplayName")]
+    [StringLength(80, ErrorMessage = "ProfileSetup_Max_DisplayName")]
+    public string? DisplayName { get; set; }
+
     public Guid? GenderId { get; set; }
 
     public Guid? SexualityId { get; set; }

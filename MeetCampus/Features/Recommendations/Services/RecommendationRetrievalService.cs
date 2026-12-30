@@ -6,6 +6,7 @@ using MeetCampus.Features.Account.Services;
 using MeetCampus.Features.Matching.Helpers;
 using MeetCampus.Features.Matching.Models;
 using MeetCampus.Features.Matching.Services;
+using MeetCampus.Features.Profile.Services;
 using MeetCampus.Shared;
 using Microsoft.EntityFrameworkCore;
 
@@ -45,6 +46,7 @@ public sealed class RecommendationRetrievalService(
         var profiles = await dbContext.UserProfiles
             .AsNoTracking()
             .Include(profile => profile.School)
+            .Include(profile => profile.ApplicationUser)
             .Where(profile => candidateIds.Contains(profile.ApplicationUserId))
             .ToDictionaryAsync(profile => profile.ApplicationUserId, cancellationToken);
 
@@ -93,13 +95,61 @@ public sealed class RecommendationRetrievalService(
                 categoryNames,
                 profile.School?.Name,
                 hasIncomingInterest,
-                item.Decision == RecommendationDecision.Saved));
+                item.Decision == RecommendationDecision.Saved,
+                profile.DisplayName));
         }
 
         if (invalidUnseen.Count > 0)
             await RemoveInvalidUnseenAsync(viewer, invalidUnseen.Select(item => item.Id).ToArray(), cancellationToken);
 
         return new RecommendationListResponse(true, cards);
+    }
+
+    public async Task<RecommendationDetailsResponse?> GetDetailsAsync(ApplicationUser viewer, Guid itemId, string culture, CancellationToken cancellationToken = default)
+    {
+        var list = await GetCurrentAsync(viewer, cancellationToken, culture);
+        var card = list.Recommendations.SingleOrDefault(item => item.ItemId == itemId);
+        if (card is null)
+            return null;
+
+        var candidateId = await GetSafeCandidateIdAsync(viewer, itemId, cancellationToken);
+        if (candidateId is null)
+            return null;
+
+        var imageIds = await dbContext.UserProfileImages.AsNoTracking()
+            .Where(image => image.UserProfile.ApplicationUserId == candidateId && !image.IsAvatar)
+            .OrderBy(image => image.Id)
+            .Select(image => image.Id)
+            .ToListAsync(cancellationToken);
+        return new RecommendationDetailsResponse(card, imageIds);
+    }
+
+    public async Task<string?> GetImageKeyAsync(ApplicationUser viewer, Guid itemId, Guid? imageId, CancellationToken cancellationToken = default)
+    {
+        var candidateId = await GetSafeCandidateIdAsync(viewer, itemId, cancellationToken);
+        if (candidateId is null)
+            return null;
+
+        return await dbContext.UserProfileImages.AsNoTracking()
+            .Where(image => image.UserProfile.ApplicationUserId == candidateId
+                && (imageId == null ? image.IsAvatar : image.Id == imageId))
+            .OrderBy(image => image.Id)
+            .Select(image => image.ImageKey)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    private async Task<Guid?> GetSafeCandidateIdAsync(ApplicationUser viewer, Guid itemId, CancellationToken cancellationToken)
+    {
+        if (!(await accountEligibilityService.GetEligibilityAsync(viewer, cancellationToken)).IsEligibleForDiscoverability)
+            return null;
+
+        var candidateId = await dbContext.RecommendationItems.AsNoTracking()
+            .Where(item => item.Id == itemId && item.RecommendationBatch.ViewerUserId == viewer.Id
+                && (item.Decision == RecommendationDecision.Unseen || item.Decision == RecommendationDecision.Saved))
+            .Select(item => (Guid?)item.CandidateUserId)
+            .SingleOrDefaultAsync(cancellationToken);
+        return candidateId is not null && await IsPairSafeAsync(viewer.Id, candidateId.Value, timeProvider.GetUtcNow(), cancellationToken)
+            ? candidateId : null;
     }
 
     private async Task<bool> IsPairSafeAsync(Guid viewerId, Guid candidateId, DateTimeOffset now, CancellationToken cancellationToken) =>

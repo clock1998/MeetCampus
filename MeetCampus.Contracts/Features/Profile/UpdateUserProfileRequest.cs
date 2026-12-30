@@ -2,6 +2,8 @@ namespace MeetCampus.Contracts.Features.Profile;
 
 public sealed record UpdateUserProfileRequest
 {
+    public string? DisplayName { get; set; }
+
     public Guid? GenderId { get; set; }
 
     public Guid? SexualityId { get; set; }

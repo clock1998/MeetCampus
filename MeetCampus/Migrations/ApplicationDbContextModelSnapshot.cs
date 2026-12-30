@@ -17,7 +17,7 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261215053141_Init";
+    public override string LastMigrationId => "20261230191036_DisplayNameInProfileNotnull";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1467,6 +1467,11 @@ partial class ApplicationDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<Guid>("ApplicationUserId")
                     .HasColumnType("uuid");
+
+                b.Property<string>("DisplayName")
+                    .IsRequired()
+                    .HasMaxLength(80)
+                    .HasColumnType("character varying(80)");
 
                 b.Property<Guid>("EthnicityId")
                     .HasColumnType("uuid");

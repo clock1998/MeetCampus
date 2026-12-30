@@ -32,6 +32,21 @@ public sealed class RecommendationClientTests
     }
 
     [Fact]
+    public async Task WhenDetailsAreRequestedThenCultureAndItemAreSentAndDetailsAreReturned()
+    {
+        var itemId = Guid.NewGuid();
+        var handler = new RecordingHandler(itemId);
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };
+        var client = new RecommendationClient(http, new AntiforgeryTokenClient(http));
+
+        var details = await client.GetDetailsAsync(itemId, "fr", TestContext.Current.CancellationToken);
+
+        Assert.Equal("Alex", details.Card.DisplayName);
+        Assert.Equal(new[] { $"/api/recommendations/{itemId:D}/details?culture=fr" }, handler.Paths);
+        Assert.Empty(handler.PostTokens);
+    }
+
+    [Fact]
     public async Task WhenAuthenticationChangesThenAuthClientFetchesANewTokenForTheNextRequest()
     {
         var handler = new RecordingHandler(Guid.Empty);
@@ -84,6 +99,7 @@ public sealed class RecommendationClientTests
             {
                 "/api/auth/antiforgery" => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new AntiforgeryResponse($"token-{++tokenCount}")) },
                 "/api/recommendations?culture=fr" => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new RecommendationListResponse(true, [])) },
+                var value when value == $"/api/recommendations/{itemId:D}/details?culture=fr" => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new RecommendationDetailsResponse(new RecommendationCardResponse(itemId, "Good", 1m, [], null, false, false, "Alex"), [])) },
                 var value when value.EndsWith("/save", StringComparison.Ordinal) => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new RecommendationDecisionResponse(itemId, "Saved")) },
                 var value when value.EndsWith("/pass", StringComparison.Ordinal) => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new RecommendationDecisionResponse(itemId, "Passed")) },
                 "/api/auth/login" => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new LoginResponse(true, false, false, null)) },

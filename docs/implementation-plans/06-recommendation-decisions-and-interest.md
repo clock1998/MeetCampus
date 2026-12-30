@@ -149,7 +149,7 @@ Each card shows the candidate's display name and avatar, plus the saved and inco
 
 The avatar uses `GET api/recommendations/{itemId}/image`. The modal loads fresh details from `GET api/recommendations/{itemId}/details` and additional photos from `GET api/recommendations/{itemId}/images/{imageId}`. Every request rechecks ownership, current decision, and pair safety. Image data comes from Garage through the server; responses use `Cache-Control: private, no-store` and do not expose storage keys or signed links.
 
-The `DisplayName` property is non-nullable. The user-managed migration must first add a nullable `varchar(80)` column, backfill existing rows using the first email segment before the first period, then make the column non-nullable. New profiles use the same email-derived default, and members can save a replacement name.
+The `DisplayName` property is non-nullable. The user-managed migration must first add a nullable `varchar(80)` column, backfill existing rows using the first email segment before the first period, then make the column non-nullable. New profiles and eligibility checks fall back to the same email-derived default when the stored name is blank, and members can save a replacement name.
 
 ## Block and report
 Phase 9 builds these and adds them to the card. Do not show buttons that do nothing. Both must exist before a pilot release.

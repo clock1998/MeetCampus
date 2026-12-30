@@ -8,4 +8,5 @@ public sealed record RecommendationCardResponse(
     IReadOnlyList<string> CategoryNames,
     string? SchoolName,
     bool HasIncomingInterest,
-    bool IsSaved);
+    bool IsSaved,
+    string DisplayName);

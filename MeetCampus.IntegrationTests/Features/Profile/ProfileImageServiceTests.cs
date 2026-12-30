@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Xunit;
 
 namespace MeetCampus.IntegrationTests.Features.Profile;
@@ -17,8 +18,7 @@ public sealed class ProfileImageServiceTests(PostgreSqlContainerFixture fixture)
     [Fact]
     public async Task WhenImageContentIsNotSupportedThenUploadIsRejectedBeforeStorage()
     {
-        await using var dbContext = CreateDbContext();
-        await dbContext.Database.MigrateAsync(TestContext.Current.CancellationToken);
+        await using var dbContext = await CreateDbContextAsync();
         var user = await CreateUserAsync(dbContext);
         await CreateProfileAsync(dbContext, user.Id);
         var imageStorage = new S3ProfileImageStorage(Options.Create(new S3Options()));
@@ -42,8 +42,7 @@ public sealed class ProfileImageServiceTests(PostgreSqlContainerFixture fixture)
     [Fact]
     public async Task WhenAnotherUserDeletesAnImageThenImageRemainsOwnedByOriginalUser()
     {
-        await using var dbContext = CreateDbContext();
-        await dbContext.Database.MigrateAsync(TestContext.Current.CancellationToken);
+        await using var dbContext = await CreateDbContextAsync();
         var owner = await CreateUserAsync(dbContext);
         var otherUser = await CreateUserAsync(dbContext);
         var ownerProfile = await CreateProfileAsync(dbContext, owner.Id);
@@ -71,9 +70,18 @@ public sealed class ProfileImageServiceTests(PostgreSqlContainerFixture fixture)
             TestContext.Current.CancellationToken));
     }
 
-    private ApplicationDbContext CreateDbContext() => new(new DbContextOptionsBuilder<ApplicationDbContext>()
-        .UseNpgsql(fixture.ConnectionString)
-        .Options);
+    private async Task<ApplicationDbContext> CreateDbContextAsync()
+    {
+        var databaseName = $"profile_image_{Guid.NewGuid():N}";
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await using var command = new NpgsqlCommand($"CREATE DATABASE \"{databaseName}\"", connection);
+        await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { Database = databaseName, Pooling = false }.ConnectionString;
+        var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(connectionString).Options);
+        await db.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
+        return db;
+    }
 
     private static async Task<ApplicationUser> CreateUserAsync(ApplicationDbContext dbContext)
     {
@@ -99,6 +107,7 @@ public sealed class ProfileImageServiceTests(PostgreSqlContainerFixture fixture)
         {
             Id = Guid.NewGuid(),
             ApplicationUserId = userId,
+            DisplayName = "Member",
             StudyDomainId = await dbContext.StudyDomains.Select(item => item.Id).FirstAsync(TestContext.Current.CancellationToken),
             SchoolId = await dbContext.Schools.Select(item => item.Id).FirstAsync(TestContext.Current.CancellationToken),
             LanguageId = await dbContext.CampusLanguages.Select(item => item.Id).FirstAsync(TestContext.Current.CancellationToken),

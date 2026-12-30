@@ -12,6 +12,10 @@ public sealed class UserProfileService(ApplicationDbContext dbContext, ProfileIm
         var profile = await dbContext.UserProfiles
             .AsNoTracking()
             .SingleOrDefaultAsync(p => p.ApplicationUserId == userId, cancellationToken);
+        var email = string.IsNullOrWhiteSpace(profile?.DisplayName)
+            ? await dbContext.Users.AsNoTracking().Where(user => user.Id == userId)
+                .Select(user => user.Email).SingleOrDefaultAsync(cancellationToken)
+            : null;
 
         var intentions = await dbContext.UserIntentions
             .AsNoTracking()
@@ -24,6 +28,7 @@ public sealed class UserProfileService(ApplicationDbContext dbContext, ProfileIm
             ProfileImages = await profileImageService.GetProfileImagesAsync(userId, cancellationToken),
             Profile = new UserProfileSetupForm
             {
+                DisplayName = ProfileDisplayName.Resolve(profile?.DisplayName, email),
                 GenderId = profile?.GenderId,
                 SexualityId = profile?.SexualityId,
                 StudyDomainId = profile?.StudyDomainId,
@@ -78,6 +83,9 @@ public sealed class UserProfileService(ApplicationDbContext dbContext, ProfileIm
     public async Task UpdateProfileAsync(Guid userId, UpdateUserProfileRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var displayName = request.DisplayName?.Trim();
+        if (string.IsNullOrWhiteSpace(displayName) || displayName.Length > 80)
+            throw new InvalidOperationException("Display name must contain between 1 and 80 characters.");
 
         if (request.GenderId.HasValue && !await dbContext.Genders.AnyAsync(g => g.Id == request.GenderId.Value, cancellationToken))
             throw new InvalidOperationException("Invalid gender.");
@@ -112,10 +120,11 @@ public sealed class UserProfileService(ApplicationDbContext dbContext, ProfileIm
 
         if (profile is null)
         {
-            profile = new UserProfile { Id = Guid.NewGuid(), ApplicationUserId = userId };
+            profile = new UserProfile { Id = Guid.NewGuid(), ApplicationUserId = userId, DisplayName = displayName };
             dbContext.UserProfiles.Add(profile);
         }
 
+        profile.DisplayName = displayName;
         profile.GenderId = request.GenderId;
         profile.SexualityId = request.SexualityId;
         profile.StudyDomainId = request.StudyDomainId;

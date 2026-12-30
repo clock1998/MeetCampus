@@ -22,6 +22,7 @@ public sealed class UserProfileSetupFormTests
         Assert.Equal(
             new[]
             {
+                nameof(UserProfileSetupForm.DisplayName),
                 nameof(UserProfileSetupForm.EthnicityId),
                 nameof(UserProfileSetupForm.IntentionIds),
                 nameof(UserProfileSetupForm.LanguageId),
@@ -36,6 +37,7 @@ public sealed class UserProfileSetupFormTests
     {
         var form = new UserProfileSetupForm
         {
+            DisplayName = "Member",
             StudyDomainId = Guid.NewGuid(),
             SchoolId = Guid.NewGuid(),
             LanguageId = Guid.NewGuid(),
@@ -63,6 +65,7 @@ public sealed class UserProfileSetupFormTests
     {
         var form = new UserProfileSetupForm
         {
+            DisplayName = "Member",
             StudyDomainId = Guid.NewGuid(), SchoolId = Guid.NewGuid(), LanguageId = Guid.NewGuid(),
             IntentionIds = Enumerable.Range(0, count).Select(_ => Guid.NewGuid()).ToList(),
             EthnicityId = Guid.NewGuid()

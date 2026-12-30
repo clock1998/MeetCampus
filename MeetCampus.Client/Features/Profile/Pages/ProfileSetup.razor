@@ -37,6 +37,15 @@
             {
                 <EditForm EditContext="editContext" OnValidSubmit="SaveAsync" class="space-y-5">
                     <DataAnnotationsValidator />
+                    <div class="fieldset">
+                        <label class="fieldset-legend" for="display-name">@L["Profile_DisplayName"]</label>
+                        <InputText id="display-name" @bind-Value="profile.DisplayName" maxlength="80" required class="input input-bordered w-full" aria-describedby="display-name-help" />
+                        <p id="display-name-help" class="text-base-content/70 text-sm">@L["Profile_DisplayNameHelp"]</p>
+                        @foreach (var validation in editContext.GetValidationMessages(new FieldIdentifier(profile, nameof(profile.DisplayName))))
+                        {
+                            <p class="text-error text-sm">@GetValidationMessage(validation)</p>
+                        }
+                    </div>
                     <fieldset class="fieldset">
                         <legend class="fieldset-legend">@L["Profile_Gender"]</legend>
                         <InputSelect @bind-Value="profile.GenderId" class="select select-bordered w-full">
@@ -224,6 +233,7 @@
         {
             var request = new UpdateUserProfileRequest
             {
+                DisplayName = profile.DisplayName,
                 GenderId = profile.GenderId,
                 SexualityId = profile.SexualityId,
                 StudyDomainId = profile.StudyDomainId!.Value,

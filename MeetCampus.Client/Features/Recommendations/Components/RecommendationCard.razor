@@ -1,55 +1,91 @@
+@implements IAsyncDisposable
+@using System.Globalization
 @using MeetCampus.Client.Features.Matching.Resources
+@using MeetCampus.Client.Features.Recommendations.HttpClients
 @using MeetCampus.Client.Features.Recommendations.Resources
+@using MeetCampus.Client.Shared
 @using MeetCampus.Contracts.Features.Recommendations
 @using Microsoft.Extensions.Localization
+@using Microsoft.JSInterop
 @inject IStringLocalizer<RecommendationsResource> L
 @inject IStringLocalizer<MatchingResource> MatchL
+@inject IRecommendationClient Client
+@inject IJSRuntime JS
 
 <article class="card bg-base-200 border-base-300 space-y-4 border p-6 shadow-sm">
-    <h2 class="text-xl font-semibold">@MatchL[$"MatchLabel_{Card.MatchLabel}"]</h2>
+    <button type="button" class="rounded-box focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" aria-label="@L["ViewProfile", Card.DisplayName]" aria-busy="@loadingDetails" disabled="@Busy" @onclick="OpenAsync">
+        <img src="@AvatarUrl" alt="" class="h-64 w-full rounded-box object-cover" />
+        <h2 class="mt-3 text-xl font-semibold">@Card.DisplayName</h2>
+    </button>
     @if (Card.IsSaved)
     {
         <p class="badge">@L["Saved"]</p>
     }
     @if (Card.HasIncomingInterest)
     {
-        <p class="text-base-content">@L["Incoming"]</p>
+        <p>@L["Incoming"]</p>
     }
-    <p>@L["Coverage", Card.Coverage.ToString("P0")]</p>
-    @if (!string.IsNullOrWhiteSpace(Card.SchoolName))
+    @if (detailsError)
     {
-        <p>@L["School", Card.SchoolName]</p>
-    }
-    @if (Card.CategoryNames.Count > 0)
-    {
-        <div>
-            <h3 class="font-semibold">@L["Categories"]</h3>
-            <ul>
-                @foreach (var category in Card.CategoryNames)
-                {
-                    <li>@category</li>
-                }
-            </ul>
-        </div>
+        <p role="alert" class="text-error">@L["DetailsError"]</p>
     }
     <div class="flex flex-wrap gap-2">
         @if (!Card.IsSaved)
         {
-            <button type="button" class="btn btn-primary" disabled="@Busy" @onclick="() => Save.InvokeAsync(Card.ItemId)">@L["Save"]</button>
+            <button type="button" class="btn btn-primary" disabled="@(Busy || loadingDetails)" @onclick="() => Save.InvokeAsync(Card.ItemId)">@L["Save"]</button>
         }
         @if (!confirmingPass)
         {
-            <button type="button" class="btn btn-outline" disabled="@Busy" @onclick="() => confirmingPass = true">@L["Pass"]</button>
+            <button type="button" class="btn btn-outline" disabled="@(Busy || loadingDetails)" @onclick="() => confirmingPass = true">@L["Pass"]</button>
         }
         else
         {
             <div class="space-y-2">
                 <p>@L["ConfirmPass"]</p>
-                <button type="button" class="btn btn-error" disabled="@Busy" @onclick="() => Pass.InvokeAsync(Card.ItemId)">@L["Confirm"]</button>
-                <button type="button" class="btn btn-ghost" disabled="@Busy" @onclick="() => confirmingPass = false">@L["Cancel"]</button>
+                <button type="button" class="btn btn-error" disabled="@(Busy || loadingDetails)" @onclick="() => Pass.InvokeAsync(Card.ItemId)">@L["Confirm"]</button>
+                <button type="button" class="btn btn-ghost" disabled="@(Busy || loadingDetails)" @onclick="() => confirmingPass = false">@L["Cancel"]</button>
             </div>
         }
     </div>
+    <dialog @ref="dialog" class="modal" aria-labelledby="@TitleId">
+        @if (details is not null)
+        {
+            <div class="modal-box space-y-4">
+                <h2 id="@TitleId" class="text-xl font-semibold">@details.Card.DisplayName</h2>
+                <img src="@AvatarUrl" alt="" class="h-64 w-full rounded-box object-cover" />
+                <p>@MatchL[$"MatchLabel_{details.Card.MatchLabel}"]</p>
+                <p>@L["Coverage", details.Card.Coverage.ToString("P0")]</p>
+                @if (!string.IsNullOrWhiteSpace(details.Card.SchoolName))
+                {
+                    <p>@L["School", details.Card.SchoolName]</p>
+                }
+                @if (details.Card.CategoryNames.Count > 0)
+                {
+                    <div>
+                        <h3 class="font-semibold">@L["Categories"]</h3>
+                        <ul>@foreach (var category in details.Card.CategoryNames) { <li>@category</li> }</ul>
+                    </div>
+                }
+                @if (details.ImageIds.Count > 0)
+                {
+                    <section>
+                        <h3 class="font-semibold">@L["Photos"]</h3>
+                        <div class="grid gap-3 sm:grid-cols-2">
+                            @foreach (var imageId in details.ImageIds)
+                            {
+                                <img src="@ImageUrl(imageId)" alt="@L["AdditionalPhoto", details.Card.DisplayName]" class="w-full rounded-box object-cover" loading="lazy" />
+                            }
+                        </div>
+                    </section>
+                }
+                @if (detailsError)
+                {
+                    <p role="alert" class="text-error">@L["DetailsError"]</p>
+                }
+                <button type="button" class="btn btn-outline" autofocus @onclick="CloseAsync">@L["Close"]</button>
+            </div>
+        }
+    </dialog>
 </article>
 
 @code {
@@ -57,5 +93,63 @@
     [Parameter] public bool Busy { get; set; }
     [Parameter] public EventCallback<Guid> Save { get; set; }
     [Parameter] public EventCallback<Guid> Pass { get; set; }
+    private readonly CancellationTokenSource cancellation = new();
+    private ElementReference dialog;
+    private IJSObjectReference? module;
+    private RecommendationDetailsResponse? details;
     private bool confirmingPass;
+    private bool loadingDetails;
+    private bool detailsError;
+    private bool openPending;
+    private string TitleId => $"recommendation-title-{Card.ItemId:D}";
+    private string AvatarUrl => $"/api/recommendations/{Card.ItemId:D}/image";
+    private string ImageUrl(Guid imageId) => $"/api/recommendations/{Card.ItemId:D}/images/{imageId:D}";
+
+    private async Task OpenAsync()
+    {
+        if (loadingDetails || Busy) return;
+        loadingDetails = true;
+        detailsError = false;
+        try
+        {
+            var culture = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "fr" ? "fr" : "en";
+            details = await Client.GetDetailsAsync(Card.ItemId, culture, cancellation.Token);
+            openPending = true;
+        }
+        catch (ApiClientException) { detailsError = true; }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        finally { loadingDetails = false; }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!openPending) return;
+        openPending = false;
+        try
+        {
+            module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./recommendation-dialog.js");
+            await module.InvokeVoidAsync("open", dialog);
+        }
+        catch (JSException)
+        {
+            detailsError = true;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        try
+        {
+            if (module is not null) await module.InvokeVoidAsync("close", dialog);
+        }
+        catch (JSException) { detailsError = true; }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        cancellation.Cancel();
+        cancellation.Dispose();
+        if (module is not null) await module.DisposeAsync();
+    }
 }

@@ -3,6 +3,7 @@ using MeetCampus.Contracts.Features.Recommendations;
 using MeetCampus.Data.Matching;
 using MeetCampus.Data.User;
 using MeetCampus.Features.Account.Services;
+using MeetCampus.Features.Profile.Services;
 using MeetCampus.Features.Recommendations.Models;
 using MeetCampus.Features.Recommendations.Services;
 using MeetCampus.Shared;
@@ -22,7 +23,8 @@ public sealed class RecommendationsController(
     UserManager<ApplicationUser> userManager,
     RecommendationRetrievalService retrievalService,
     RecommendationDecisionService decisionService,
-    IOptions<MatchingOptions> matchingOptions) : ControllerBase
+    IOptions<MatchingOptions> matchingOptions,
+    IProfileImageReader imageReader) : ControllerBase
 {
     [HttpGet("availability")]
     public async Task<ActionResult<RecommendationAvailabilityResponse>> GetAvailabilityAsync(
@@ -42,6 +44,7 @@ public sealed class RecommendationsController(
         [FromQuery] string culture = "en",
         CancellationToken cancellationToken = default)
     {
+        Response.Headers.CacheControl = "private, no-store";
         var user = await userManager.GetUserAsync(User);
         if (user is null)
             return Unauthorized();
@@ -50,6 +53,35 @@ public sealed class RecommendationsController(
 
         var response = await retrievalService.GetCurrentAsync(user, cancellationToken, culture);
         return Ok(response);
+    }
+
+    [HttpGet("{itemId:guid}/details")]
+    public async Task<ActionResult<RecommendationDetailsResponse>> GetDetailsAsync(Guid itemId, [FromQuery] string culture = "en", CancellationToken cancellationToken = default)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        var user = await userManager.GetUserAsync(User);
+        if (user is null)
+            return Unauthorized();
+        if (!CultureHelper.IsSupportedCulture(culture))
+            return BadRequest(new ProblemDetails { Title = "Unsupported recommendation culture" });
+
+        var details = await retrievalService.GetDetailsAsync(user, itemId, culture, cancellationToken);
+        return details is null ? NotFound() : Ok(details);
+    }
+
+    [HttpGet("{itemId:guid}/image")]
+    [HttpGet("{itemId:guid}/images/{imageId:guid}")]
+    public async Task<IActionResult> GetImageAsync(Guid itemId, Guid? imageId, CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        var user = await userManager.GetUserAsync(User);
+        if (user is null)
+            return Unauthorized();
+        var key = await retrievalService.GetImageKeyAsync(user, itemId, imageId, cancellationToken);
+        if (key is null)
+            return NotFound();
+        var image = await imageReader.ReadAsync(key, cancellationToken);
+        return image is null ? NotFound() : File(image, "image/webp");
     }
 
     [HttpPost("clear-unavailable-saved")]

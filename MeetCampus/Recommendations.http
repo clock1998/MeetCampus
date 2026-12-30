@@ -10,6 +10,14 @@
 GET {{baseUrl}}/api/auth/antiforgery
 Cookie: {{authCookie}}
 
+### Read details and additional photo identifiers for an owned current recommendation
+GET {{baseUrl}}/api/recommendations/{{itemId}}/details?culture=en
+Cookie: {{authCookie}}
+
+### Read its avatar (additional photos use /images/{imageId})
+GET {{baseUrl}}/api/recommendations/{{itemId}}/image
+Cookie: {{authCookie}}
+
 ### Save an owned current recommendation
 POST {{baseUrl}}/api/recommendations/{{itemId}}/save
 Cookie: {{authCookie}}; {{antiforgeryCookie}}

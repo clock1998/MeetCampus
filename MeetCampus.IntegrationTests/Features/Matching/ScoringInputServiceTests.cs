@@ -6,6 +6,7 @@ using MeetCampus.Data.User;
 using MeetCampus.Features.Matching.Services;
 using MeetCampus.IntegrationTests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Xunit;
 
 namespace MeetCampus.IntegrationTests.Features.Matching;
@@ -194,9 +195,14 @@ public sealed class ScoringInputServiceTests(PostgreSqlContainerFixture fixture)
 
     private async Task<ApplicationDbContext> CreateContextAsync()
     {
-        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(fixture.ConnectionString).Options;
-        var db = new ApplicationDbContext(options);
-        await db.Database.MigrateAsync(TestContext.Current.CancellationToken);
+        var databaseName = $"scoring_{Guid.NewGuid():N}";
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await using var command = new NpgsqlCommand($"CREATE DATABASE \"{databaseName}\"", connection);
+        await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { Database = databaseName, Pooling = false }.ConnectionString;
+        var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(connectionString).Options);
+        await db.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
         return db;
     }
 
@@ -214,6 +220,7 @@ public sealed class ScoringInputServiceTests(PostgreSqlContainerFixture fixture)
         {
             Id = Guid.NewGuid(),
             ApplicationUserId = user.Id,
+            DisplayName = "Member",
             StudyDomainId = Guid.Parse("10000000-0000-0000-0000-000000000011"),
             SchoolId = Guid.Parse("20000000-0000-0000-0000-000000000002"),
             LanguageId = Guid.Parse("70000000-0000-0000-0000-000000000001"),

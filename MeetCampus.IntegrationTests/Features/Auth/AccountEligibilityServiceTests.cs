@@ -89,6 +89,27 @@ public sealed class AccountEligibilityServiceTests(PostgreSqlContainerFixture fi
     }
 
     [Fact]
+    public async Task WhenDisplayNameIsMissingThenEmailDefaultCompletesTheProfile()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        await dbContext.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var user = await CreateEligibleMemberAsync(dbContext, userManager, validAnswer: true);
+        var profile = await dbContext.UserProfiles.SingleAsync(current => current.ApplicationUserId == user.Id, TestContext.Current.CancellationToken);
+        profile.DisplayName = " ";
+        user.Email = "jogn.ma@mail.mcgill.ca";
+        await dbContext.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var result = await new AccountEligibilityService(dbContext, userManager, Options.Create(new ContactOptions()))
+            .GetEligibilityAsync(user, TestContext.Current.CancellationToken);
+
+        Assert.False(result.Failures.HasFlag(AccountEligibilityFailure.ProfileIncomplete));
+        Assert.True(result.IsEligibleForDiscoverability);
+    }
+
+    [Fact]
     public async Task WhenMemberIsEligibleThenRecommendationAvailabilityIsTrue()
     {
         using var services = await CreateServicesAsync();
@@ -102,7 +123,8 @@ public sealed class AccountEligibilityServiceTests(PostgreSqlContainerFixture fi
             userManager,
             retrievalService: null!,
             decisionService: null!,
-            matchingOptions: Options.Create(new MatchingOptions()));
+            matchingOptions: Options.Create(new MatchingOptions()),
+            imageReader: null!);
         controller.ControllerContext = CreateControllerContext(user.Id);
 
         var result = await controller.GetAvailabilityAsync(TestContext.Current.CancellationToken);
@@ -129,7 +151,8 @@ public sealed class AccountEligibilityServiceTests(PostgreSqlContainerFixture fi
             userManager,
             retrievalService: null!,
             decisionService: null!,
-            matchingOptions: Options.Create(new MatchingOptions()));
+            matchingOptions: Options.Create(new MatchingOptions()),
+            imageReader: null!);
         controller.ControllerContext = CreateControllerContext(user.Id);
 
         var result = await controller.GetAvailabilityAsync(TestContext.Current.CancellationToken);
@@ -232,6 +255,7 @@ public sealed class AccountEligibilityServiceTests(PostgreSqlContainerFixture fi
         {
             Id = Guid.NewGuid(),
             ApplicationUserId = user.Id,
+            DisplayName = "Member",
             StudyDomainId = Guid.Parse("10000000-0000-0000-0000-000000000011"),
             SchoolId = Guid.Parse("20000000-0000-0000-0000-000000000002"),
             LanguageId = Guid.Parse("70000000-0000-0000-0000-000000000001"),

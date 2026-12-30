@@ -30,6 +30,10 @@
   </resheader>
 
   <!-- Profile field labels -->
+  <data name="Profile_DisplayName" xml:space="preserve"><value>Nom affiché</value></data>
+  <data name="Profile_DisplayNameHelp" xml:space="preserve"><value>Ce nom est montré aux personnes recommandées. Par défaut, il correspond à la première partie de votre courriel et peut être modifié. Maximum de 80 caractères.</value></data>
+  <data name="ProfileSetup_Required_DisplayName" xml:space="preserve"><value>Entrez un nom affiché.</value></data>
+  <data name="ProfileSetup_Max_DisplayName" xml:space="preserve"><value>Utilisez au maximum 80 caractères.</value></data>
   <data name="Profile_Gender" xml:space="preserve"><value>Genre</value></data>
   <data name="Profile_Sexuality" xml:space="preserve"><value>Sexualité</value></data>
   <data name="Profile_StudyDomain" xml:space="preserve"><value>Domaine d'études</value></data>

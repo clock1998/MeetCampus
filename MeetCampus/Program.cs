@@ -122,6 +122,7 @@ builder.Services.AddScoped<UserProfileService>();
 builder.Services.AddScoped<ProfileImageService>();
 builder.Services.Configure<S3Options>(builder.Configuration.GetSection("S3"));
 builder.Services.AddSingleton<S3ProfileImageStorage>();
+builder.Services.AddSingleton<IProfileImageReader>(services => services.GetRequiredService<S3ProfileImageStorage>());
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.

@@ -388,7 +388,7 @@ public sealed class MatchEvaluationServiceTests(PostgreSqlContainerFixture fixtu
         Assert.True((await manager.CreateAsync(user, "Test-password1!")).Succeeded);
         var profile = new UserProfile
         {
-            Id = Guid.NewGuid(), ApplicationUserId = user.Id,
+            Id = Guid.NewGuid(), ApplicationUserId = user.Id, DisplayName = "Member",
             StudyDomainId = Guid.Parse("10000000-0000-0000-0000-000000000011"), SchoolId = Guid.Parse("20000000-0000-0000-0000-000000000002"),
             LanguageId = Guid.Parse("70000000-0000-0000-0000-000000000001"), EthnicityId = Guid.Parse("40000000-0000-0000-0000-000000000001")
         };

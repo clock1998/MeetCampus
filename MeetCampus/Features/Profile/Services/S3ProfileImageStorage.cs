@@ -2,10 +2,11 @@ using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Microsoft.Extensions.Options;
+using System.Net;
 
 namespace MeetCampus.Features.Profile.Services;
 
-public sealed class S3ProfileImageStorage(IOptions<S3Options> options) : IDisposable
+public sealed class S3ProfileImageStorage(IOptions<S3Options> options) : IProfileImageReader, IDisposable
 {
     private static readonly TimeSpan ReadUrlLifetime = TimeSpan.FromMinutes(30);
     private readonly S3Options _options = options.Value;
@@ -37,6 +38,34 @@ public sealed class S3ProfileImageStorage(IOptions<S3Options> options) : IDispos
             BucketName = BucketName,
             Key = key,
         }, cancellationToken);
+    }
+
+    public async Task<byte[]?> ReadAsync(string key, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        GetObjectResponse response;
+        try
+        {
+            response = await Client.GetObjectAsync(new GetObjectRequest { BucketName = BucketName, Key = key }, cancellationToken);
+        }
+        catch (AmazonS3Exception exception) when (exception.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        using (response)
+        {
+            using var content = new MemoryStream();
+            var buffer = new byte[81920];
+            int read;
+            while ((read = await response.ResponseStream.ReadAsync(buffer, cancellationToken)) > 0)
+            {
+                if (content.Length + read > ProfileImageService.MaximumProfileImageSizeBytes)
+                    throw new InvalidDataException("Stored profile image exceeds the maximum supported size.");
+                await content.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+            }
+            return content.ToArray();
+        }
     }
 
     public string GetReadUrl(string key)

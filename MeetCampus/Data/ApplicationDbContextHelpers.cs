@@ -16,6 +16,7 @@ namespace MeetCampus.Data
             builder.Entity<UserProfile>(entity =>
             {
                 entity.HasKey(profile => profile.Id);
+                entity.Property(profile => profile.DisplayName).HasMaxLength(80);
 
                 entity.HasOne(profile => profile.Gender)
                     .WithMany()

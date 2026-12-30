@@ -13,6 +13,12 @@ public sealed class RecommendationClient(HttpClient httpClient, AntiforgeryToken
         return GetAsync<RecommendationListResponse>($"{Endpoint}?culture={Uri.EscapeDataString(culture)}", cancellationToken);
     }
 
+    public Task<RecommendationDetailsResponse> GetDetailsAsync(Guid itemId, string culture, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(culture);
+        return GetAsync<RecommendationDetailsResponse>($"{Endpoint}/{itemId:D}/details?culture={Uri.EscapeDataString(culture)}", cancellationToken);
+    }
+
     public Task<RecommendationDecisionResponse> SaveAsync(Guid itemId, CancellationToken cancellationToken = default) =>
         DecideAsync(itemId, "save", cancellationToken);
 

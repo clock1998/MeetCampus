@@ -96,7 +96,7 @@ public sealed class AccountEligibilityServiceTests : IDisposable
     {
         var profile = new UserProfile
         {
-            StudyDomainId = Guid.NewGuid(), SchoolId = Guid.NewGuid(), LanguageId = Guid.NewGuid(),
+            DisplayName = "Member", StudyDomainId = Guid.NewGuid(), SchoolId = Guid.NewGuid(), LanguageId = Guid.NewGuid(),
             EthnicityId = Guid.NewGuid(), Intentions = [new UserProfileIntention()]
         };
 

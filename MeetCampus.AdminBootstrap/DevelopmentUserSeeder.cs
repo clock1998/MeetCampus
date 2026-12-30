@@ -114,8 +114,8 @@ public sealed class DevelopmentUserSeeder(
 
                 var profile = new UserProfile
                 {
-                    Id = Guid.NewGuid(), ApplicationUserId = user.Id, StudyDomainId = studyDomainId,
-                    SchoolId = schoolId, LanguageId = languageId, EthnicityId = ethnicityId
+                    Id = Guid.NewGuid(), ApplicationUserId = user.Id, DisplayName = "Member",
+                    StudyDomainId = studyDomainId, SchoolId = schoolId, LanguageId = languageId, EthnicityId = ethnicityId
                 };
                 dbContext.UserProfiles.Add(profile);
                 dbContext.UserProfileIntentions.Add(new UserProfileIntention { UserProfileId = profile.Id, UserIntentionId = intentId });

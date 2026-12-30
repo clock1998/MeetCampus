@@ -8,6 +8,7 @@ using MeetCampus.Contracts.Features.Recommendations;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 using Xunit;
 
 namespace MeetCampus.Tests.Features.Recommendations;
@@ -39,11 +40,13 @@ public sealed class RecommendationsPageTests
     [Fact]
     public async Task WhenCardIsUnseenThenSavePassAndIncomingInterestAreRendered()
     {
-        var card = new RecommendationCardResponse(Guid.NewGuid(), "Good", 1m, [], null, true, false);
+        var card = new RecommendationCardResponse(Guid.NewGuid(), "Good", 1m, [], null, true, false, "Alex");
 
         var html = await RenderAsync(new RecommendationListResponse(true, [card]), "en");
 
-        Assert.Contains("Good match", html, StringComparison.Ordinal);
+        Assert.Contains("Alex", html, StringComparison.Ordinal);
+        Assert.Contains($"/api/recommendations/{card.ItemId:D}/image", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Good match", html, StringComparison.Ordinal);
         Assert.Contains("They have shown interest in you.", html, StringComparison.Ordinal);
         Assert.Contains(">Save</button>", html, StringComparison.Ordinal);
         Assert.Contains(">Pass</button>", html, StringComparison.Ordinal);
@@ -51,18 +54,20 @@ public sealed class RecommendationsPageTests
     }
 
     [Theory]
-    [InlineData("en", "Strong match", "Saved")]
-    [InlineData("fr", "Forte compatibilit", "Enregistr")]
-    public async Task WhenCardIsAvailableThenItsLocalizedContentAndActionsAreRendered(string culture, string label, string saved)
+    [InlineData("en", "Saved")]
+    [InlineData("fr", "Enregistr")]
+    public async Task WhenCardIsAvailableThenOnlyNameAndAvatarAreShownBeforeOpening(string culture, string saved)
     {
-        var card = new RecommendationCardResponse(Guid.NewGuid(), "Strong", 1m, ["Study"], "Campus", true, true);
+        var card = new RecommendationCardResponse(Guid.NewGuid(), "Strong", 1m, ["Study"], "Campus", true, true, "Alex");
 
         var html = await RenderAsync(new RecommendationListResponse(true, [card]), culture);
 
-        if (label.Length > 0) Assert.Contains(label, html, StringComparison.Ordinal);
+        Assert.Contains("Alex", html, StringComparison.Ordinal);
         Assert.Contains(saved, html, StringComparison.Ordinal);
-        Assert.Contains("Campus", html, StringComparison.Ordinal);
-        Assert.Contains("Study", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Campus", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Study", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Strong match", html, StringComparison.Ordinal);
+        Assert.Contains($"/api/recommendations/{card.ItemId:D}/image", html, StringComparison.Ordinal);
         Assert.DoesNotContain("/interest", html, StringComparison.Ordinal);
         Assert.Contains("<button", html, StringComparison.Ordinal);
     }
@@ -77,6 +82,7 @@ public sealed class RecommendationsPageTests
             var services = new ServiceCollection();
             services.AddLogging();
             services.AddLocalization();
+            services.AddSingleton<IJSRuntime, TestJsRuntime>();
             services.AddSingleton<IRecommendationClient>(new RecommendationClient(http, new AntiforgeryTokenClient(http)));
             await using var provider = services.BuildServiceProvider();
             await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
@@ -96,5 +102,11 @@ public sealed class RecommendationsPageTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(new HttpResponseMessage(status) { Content = JsonContent.Create(response) });
+    }
+
+    private sealed class TestJsRuntime : IJSRuntime
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => throw new InvalidOperationException("Unexpected JavaScript call.");
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) => throw new InvalidOperationException("Unexpected JavaScript call.");
     }
 }
