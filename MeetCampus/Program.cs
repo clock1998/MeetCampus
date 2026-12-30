@@ -68,6 +68,7 @@ builder.Services.AddScoped<MatchEligibilityService>();
 builder.Services.AddScoped<MatchEvaluationService>();
 builder.Services.AddScoped<CandidateScreeningService>();
 builder.Services.AddScoped<RecommendationBatchService>();
+builder.Services.AddScoped<RecommendationRetrievalService>();
 builder.Services.AddSingleton(TimeProvider.System);
 // TODO: Control the launch of the recommendation job from an admin panel in the future.
 if (builder.Configuration.GetValue<bool>("Matching:StartRecommendationWorkerAtLaunch"))
