@@ -56,6 +56,8 @@ Do not recreate the old server-owned Identity UI. Authentication pages are clien
 - Use the least visible accessibility that satisfies the design; do not default to `public`.
 - Do not add abstractions unless they isolate an external dependency, represent a meaningful boundary, or improve testability.
 - Reuse existing services and contracts instead of wrapping them unnecessarily.
+- Prefer the simplest implementation that meets the requirements; avoid speculative edge cases, redundant checks, and fallback behavior for conditions already ruled out by trusted internal invariants.
+- Avoid defensive programming that adds complexity without a demonstrated need. Still validate external input and enforce authorization and security at boundaries.
 - Keep user-facing strings in localized resource files, not inline in application logic.
 - Do not edit generated files, migrations, snapshots, or files marked auto-generated unless the task specifically requires it.
 - Comments should explain why, not restate what the code does.

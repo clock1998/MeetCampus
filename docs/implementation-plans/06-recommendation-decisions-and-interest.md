@@ -136,17 +136,20 @@ The page needs these states:
 | List | All current cards, saved ones marked; no paging or swiping |
 | Error | Message and retry button |
 
-Each card shows the match label, how much both people answered (as a percentage), up to three shared categories, the school, and the actions.
+Each card shows the candidate's display name and avatar, plus the saved and incoming-interest indicators and actions. Opening the card displays the school, match details, and additional photos in a keyboard-accessible modal.
+- A missing display name defaults to the first part of the email's local part before a period, with its first letter capitalized (up to 80 characters). Members can change it in profile setup.
 - Show a clear indicator when `HasIncomingInterest` is true.
 - Ask for confirmation before passing.
-- Disable a card's buttons while its request runs.
+- Prevent repeated requests and disable decision buttons while details load; keep the opener focusable so focus can return after closing the modal.
 - Remove the card after pass or interest. Keep it, marked, after save.
 - On `unavailable`, reload the list and show a general message.
 - Use DaisyUI, real buttons with clear labels, visible focus, and announce results to screen readers.
 
-## Card photo
+## Card photos and details
 
-Add `GET api/recommendations/{itemId}/image`. Run the same ownership and safety checks, then send the avatar through the server from Garage with `Cache-Control: private, no-store`. This needs a download method on `S3ProfileImageStorage`. Do not send the storage key or a storage link to the browser.
+The avatar uses `GET api/recommendations/{itemId}/image`. The modal loads fresh details from `GET api/recommendations/{itemId}/details` and additional photos from `GET api/recommendations/{itemId}/images/{imageId}`. Every request rechecks ownership, current decision, and pair safety. Image data comes from Garage through the server; responses use `Cache-Control: private, no-store` and do not expose storage keys or signed links.
+
+The `DisplayName` property is non-nullable. The user-managed migration must first add a nullable `varchar(80)` column, backfill existing rows using the first email segment before the first period, then make the column non-nullable. New profiles use the same email-derived default, and members can save a replacement name.
 
 ## Block and report
 Phase 9 builds these and adds them to the card. Do not show buttons that do nothing. Both must exist before a pilot release.
@@ -161,7 +164,9 @@ Each step is a separate change.
 | 3 | Pass and save API (implemented) | Decision and lock tests pass |
 | 4 | Typed client and page with pass and save (implemented; browser verification pending) | All page states work by hand |
 | 5 | Interest API (implemented, disabled); interest button deferred until Phase 7 | Limit and simultaneous-request tests pass; do not enable before Phase 7 |
-| 6 | Card photo | Only the owner of a safe item can load it |
+| 6 | Compact card, protected photos, and details modal | Only the owner of a safe item can load its details and photos; schema update required |
+
+The modal's Enter, Tab, Shift+Tab, Escape, and focus-return behavior was checked in headless Edge. Other page states still need manual browser verification.
 
 To try it locally, set `Matching:StartRecommendationWorkerAtLaunch` to `true` so batches are created.
 
@@ -187,7 +192,7 @@ The existing test project renders basic page states in English and French. Brows
 
 | Question | Suggested default |
 | --- | --- |
-| What name is shown? Profiles have no display name, which `mvp-spec.md` requires. | Add `DisplayName` to the profile before release (Phase 3 work; you manage the migration). Never derive it from email. |
+| What name is shown? | The member's saved display name, or the email-derived default until they save one. |
 | Which intent is used when two are shared? | Study partner, then activity partner, friendship, dating; used by the disabled interest API. Confirm before enabling, or let the member choose. |
 | Show a conversation starter? | Not yet. Profiles do not store one. |
 | Show the school? | Yes. |
