@@ -13,7 +13,8 @@ namespace MeetCampus.Features.Recommendations.Services;
 public sealed class RecommendationRetrievalService(
     ApplicationDbContext dbContext,
     AccountEligibilityService accountEligibilityService,
-    MatchEligibilityService matchEligibilityService)
+    MatchEligibilityService matchEligibilityService,
+    TimeProvider timeProvider)
 {
     public async Task<RecommendationListResponse> GetCurrentAsync(
         ApplicationUser viewer,
@@ -51,10 +52,11 @@ public sealed class RecommendationRetrievalService(
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var hasContactHistory = await dbContext.ContactRequests.AsNoTracking().AnyAsync(request =>
-                (request.SenderUserId == viewer.Id && request.RecipientUserId == item.CandidateUserId)
-                || (request.SenderUserId == item.CandidateUserId && request.RecipientUserId == viewer.Id),
-                cancellationToken);
+            var now = timeProvider.GetUtcNow();
+            var hasContactHistory = await dbContext.ContactRequests.AsNoTracking()
+                .BlockingHistory(viewer.Id, now)
+                .AnyAsync(request => request.SenderUserId == item.CandidateUserId
+                    || request.RecipientUserId == item.CandidateUserId, cancellationToken);
 
             var pairStatus = await matchEligibilityService.GetStatusAsync(viewer.Id, item.CandidateUserId, cancellationToken);
             var pairIsSafe = !hasContactHistory && pairStatus == MatchEvaluationStatus.Completed;
@@ -85,13 +87,18 @@ public sealed class RecommendationRetrievalService(
                 .Take(3)
                 .ToArray();
 
+            var hasIncomingInterest = await dbContext.ContactRequests.AsNoTracking()
+                .ActiveIncoming(viewer.Id, now)
+                .AnyAsync(request => request.SenderUserId == item.CandidateUserId, cancellationToken);
+
             cards.Add(new RecommendationCardResponse(
                 item.Id,
                 item.CandidateUserId,
                 GetMatchLabel(item.CompatibilityScore).ToString(),
                 item.EvidenceCoverage,
                 categoryNames,
-                profile.School?.Name));
+                profile.School?.Name,
+                hasIncomingInterest));
         }
 
         if (invalidUnseen.Count > 0)

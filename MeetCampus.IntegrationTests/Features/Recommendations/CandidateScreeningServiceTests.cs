@@ -1,5 +1,9 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Claims;
 using MeetCampus.Configuration;
 using MeetCampus.Contracts.Features.Administration;
+using MeetCampus.Contracts.Features.Recommendations;
 using MeetCampus.Data;
 using MeetCampus.Data.Contact;
 using MeetCampus.Data.Matching;
@@ -12,7 +16,11 @@ using MeetCampus.Features.Matching.Services;
 using MeetCampus.Features.Recommendations.Models;
 using MeetCampus.Features.Recommendations.Services;
 using MeetCampus.IntegrationTests.Infrastructure;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -57,6 +65,157 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
 
         Assert.True(result.ViewerIsEligible);
         Assert.Empty(result.Candidates);
+    }
+
+    [Theory]
+    [InlineData(ContactState.Pending, true, 60, true)]
+    [InlineData(ContactState.Pending, false, 60, false)]
+    [InlineData(ContactState.Pending, true, 0, false)]
+    [InlineData(ContactState.Pending, true, -60, false)]
+    [InlineData(ContactState.Pending, true, null, false)]
+    [InlineData(ContactState.Accepted, true, 60, false)]
+    [InlineData(ContactState.Accepted, false, 60, false)]
+    [InlineData(ContactState.Expired, true, 60, false)]
+    [InlineData(ContactState.Expired, false, 60, false)]
+    [InlineData(ContactState.Cancelled, true, 60, false)]
+    [InlineData(ContactState.Cancelled, false, 60, false)]
+    [InlineData(ContactState.Blocked, true, 60, false)]
+    [InlineData(ContactState.Blocked, false, 60, false)]
+    public async Task WhenContactHistoryIsCheckedThenScreeningAndRetrievalApplyTheSameRule(
+        ContactState state, bool incoming, int? expirySeconds, bool expectedVisible)
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (candidate, _) = await CreateUserAsync(scope.ServiceProvider);
+        var clock = new FixedTimeProvider(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+        AddAnswer(db, viewer, question, "yes");
+        AddAnswer(db, candidate, question, "yes");
+        db.ContactRequests.Add(new ContactRequest
+        {
+            Id = Guid.NewGuid(), SenderUserId = incoming ? candidate.Id : viewer.Id,
+            RecipientUserId = incoming ? viewer.Id : candidate.Id,
+            SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId,
+            State = state, CreatedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = expirySeconds.HasValue ? clock.UtcNow.AddSeconds(expirySeconds.Value) : null
+        });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var screened = await CreateScreeningService(scope.ServiceProvider, clock).ScreenAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.True(screened.ViewerIsEligible);
+        Assert.Equal(expectedVisible ? new[] { candidate.Id } : [], screened.Candidates.Select(item => item.CandidateUserId));
+
+        var batch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(clock.UtcNow.UtcDateTime), CreatedAt = clock.UtcNow };
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = candidate.Id, Decision = RecommendationDecision.Unseen });
+        db.RecommendationBatches.Add(batch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var account = scope.ServiceProvider.GetRequiredService<AccountEligibilityService>();
+        var retrieval = new RecommendationRetrievalService(db, account, new MatchEligibilityService(db, account), clock);
+
+        var result = await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.True(result.IsAvailable);
+        if (expectedVisible)
+        {
+            var card = Assert.Single(result.Recommendations);
+            Assert.Equal(candidate.Id, card.CandidateUserId);
+            Assert.True(card.HasIncomingInterest);
+            Assert.True(await db.RecommendationItems.AnyAsync(TestContext.Current.CancellationToken));
+        }
+        else
+        {
+            Assert.Empty(result.Recommendations);
+            Assert.False(await db.RecommendationItems.AnyAsync(TestContext.Current.CancellationToken));
+        }
+    }
+
+    [Fact]
+    public async Task WhenHistoryConflictsThenItOverridesIncomingInterestAndOrdinaryCardsAreNotMarked()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (ordinary, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (conflicting, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (saved, _) = await CreateUserAsync(scope.ServiceProvider);
+        var clock = new FixedTimeProvider(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+        foreach (var user in new[] { viewer, ordinary, conflicting, saved })
+            AddAnswer(db, user, question, "yes");
+        foreach (var sender in new[] { conflicting, saved })
+            db.ContactRequests.Add(new ContactRequest
+            {
+                Id = Guid.NewGuid(), SenderUserId = sender.Id, RecipientUserId = viewer.Id,
+                SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId,
+                State = ContactState.Pending, CreatedAt = clock.UtcNow, ExpiresAt = clock.UtcNow.AddDays(1)
+            });
+        db.ContactRequests.Add(new ContactRequest
+        {
+            Id = Guid.NewGuid(), SenderUserId = viewer.Id, RecipientUserId = conflicting.Id,
+            SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId,
+            State = ContactState.Cancelled, CreatedAt = clock.UtcNow
+        });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var screened = await CreateScreeningService(scope.ServiceProvider, clock).ScreenAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { saved.Id, ordinary.Id }, screened.Candidates.Select(item => item.CandidateUserId));
+
+        var batch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(clock.UtcNow.UtcDateTime), CreatedAt = clock.UtcNow };
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = ordinary.Id, SortOrder = 0, Decision = RecommendationDecision.Unseen });
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = conflicting.Id, SortOrder = 1, Decision = RecommendationDecision.Unseen });
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = saved.Id, SortOrder = 2, Decision = RecommendationDecision.Saved });
+        db.RecommendationBatches.Add(batch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var account = scope.ServiceProvider.GetRequiredService<AccountEligibilityService>();
+        var retrieval = new RecommendationRetrievalService(db, account, new MatchEligibilityService(db, account), clock);
+
+        var result = await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { ordinary.Id, saved.Id }, result.Recommendations.Select(card => card.CandidateUserId));
+        Assert.False(result.Recommendations[0].HasIncomingInterest);
+        Assert.True(result.Recommendations[1].HasIncomingInterest);
+        Assert.False(await db.RecommendationItems.AnyAsync(item => item.CandidateUserId == conflicting.Id, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task WhenAuthenticatedViewerReadsRecommendationsThenIncomingInterestIsReturned()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (candidate, _) = await CreateUserAsync(scope.ServiceProvider);
+        AddAnswer(db, viewer, question, "yes");
+        AddAnswer(db, candidate, question, "yes");
+        var now = DateTimeOffset.UtcNow;
+        db.ContactRequests.Add(new ContactRequest
+        {
+            Id = Guid.NewGuid(), SenderUserId = candidate.Id, RecipientUserId = viewer.Id,
+            SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId,
+            State = ContactState.Pending, CreatedAt = now, ExpiresAt = now.AddDays(1)
+        });
+        var batch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(now.UtcDateTime), CreatedAt = now };
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = candidate.Id, Decision = RecommendationDecision.Unseen });
+        db.RecommendationBatches.Add(batch);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("ConnectionStrings:DefaultConnection", db.Database.GetConnectionString());
+            builder.UseSetting("Matching:StartRecommendationWorkerAtLaunch", "false");
+        });
+        var options = factory.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get(IdentityConstants.ApplicationScheme);
+        var identity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, viewer.Id.ToString())], IdentityConstants.ApplicationScheme);
+        var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), new AuthenticationProperties { IssuedUtc = now, ExpiresUtc = now.AddHours(1) }, IdentityConstants.ApplicationScheme);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        client.DefaultRequestHeaders.Add("Cookie", $"{options.Cookie.Name}={options.TicketDataFormat.Protect(ticket)}");
+
+        using var response = await client.GetAsync("/api/recommendations/current", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var payload = await response.Content.ReadFromJsonAsync<RecommendationListResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(payload);
+        var card = Assert.Single(payload.Recommendations);
+        Assert.Equal(candidate.Id, card.CandidateUserId);
+        Assert.True(card.HasIncomingInterest);
     }
 
     [Fact]
@@ -143,6 +302,49 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
 
         Assert.False(ineligibleResult.ViewerIsEligible);
         Assert.Empty(ineligibleResult.Candidates);
+    }
+
+    [Fact]
+    public async Task WhenIncomingInterestExistsThenItIsPrioritizedOverHigherScoresWithinBatchLimit()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (higherScore, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (interested, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (blocked, _) = await CreateUserAsync(scope.ServiceProvider);
+        var secondQuestion = new Question
+        {
+            Id = Guid.NewGuid(), Code = "priority-test", CategoryId = question.CategoryId,
+            Type = QuestionType.SingleChoice, ScoringWeight = 0.5m, UpdatedAt = question.UpdatedAt,
+            Options = [new QuestionOption { Id = Guid.NewGuid(), OptionCode = "yes" }, new QuestionOption { Id = Guid.NewGuid(), OptionCode = "no", SortOrder = 1 }]
+        };
+        db.Questions.Add(secondQuestion);
+        foreach (var user in new[] { viewer, higherScore, interested, blocked })
+        {
+            AddAnswer(db, user, question, "yes");
+            AddAnswer(db, user, secondQuestion, user.Id == interested.Id ? "no" : "yes");
+        }
+        foreach (var sender in new[] { interested, blocked })
+            db.ContactRequests.Add(new ContactRequest
+            {
+                Id = Guid.NewGuid(), SenderUserId = sender.Id, RecipientUserId = viewer.Id,
+                SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId,
+                State = ContactState.Pending, CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddDays(1)
+            });
+        db.UserBlocks.Add(new UserBlock { Id = Guid.NewGuid(), BlockerUserId = blocked.Id, BlockedUserId = viewer.Id, CreatedAt = DateTimeOffset.UtcNow });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        var screening = await CreateScreeningService(scope.ServiceProvider, minimumScore: 30).ScreenAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { interested.Id, higherScore.Id }, screening.Candidates.Select(candidate => candidate.CandidateUserId));
+        Assert.Equal(new decimal?[] { 50m, 100m }, screening.Candidates.Select(candidate => candidate.Score.Score));
+
+        var result = await CreateBatchService(scope.ServiceProvider, 1, 1).CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.Equal(BatchCreationStatus.Created, result);
+        var item = await db.RecommendationItems.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(interested.Id, item.CandidateUserId);
+        Assert.Equal(0, item.SortOrder);
     }
 
     [Fact]
@@ -349,6 +551,56 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
     }
 
     [Fact]
+    public async Task WhenContactChangesAfterScreeningThenBatchRechecksAndReprioritizes()
+    {
+        using var services = await CreateServicesAsync();
+        await using var setup = services.CreateAsyncScope();
+        var db = setup.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(setup.ServiceProvider);
+        var (expired, _) = await CreateUserAsync(setup.ServiceProvider, Guid.Parse("90000000-0000-0000-0000-000000000000"));
+        var (excluded, _) = await CreateUserAsync(setup.ServiceProvider, Guid.Parse("90000000-0000-0000-0000-000000000001"));
+        var (ordinary, _) = await CreateUserAsync(setup.ServiceProvider, Guid.Parse("90000000-0000-0000-0000-000000000002"));
+        var (interested, _) = await CreateUserAsync(setup.ServiceProvider, Guid.Parse("90000000-0000-0000-0000-000000000003"));
+        var clock = new FixedTimeProvider(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+        foreach (var user in new[] { viewer, ordinary, excluded, interested, expired })
+            AddAnswer(db, user, question, "yes");
+        db.ContactRequests.Add(new ContactRequest
+        {
+            Id = Guid.NewGuid(), SenderUserId = expired.Id, RecipientUserId = viewer.Id,
+            SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId,
+            State = ContactState.Pending, CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = clock.UtcNow.AddSeconds(1)
+        });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(TestContext.Current.CancellationToken);
+        await using var lockCommand = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@key, 0))", connection, transaction);
+        lockCommand.Parameters.AddWithValue("key", $"MeetCampus:recommendations:{viewer.Id:D}");
+        await lockCommand.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        await using var generationScope = services.CreateAsyncScope();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var generation = CreateBatchService(generationScope.ServiceProvider, 2, 2, clock).CreateDailyBatchAsync(viewer, timeout.Token);
+        await using var monitorConnection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await monitorConnection.OpenAsync(timeout.Token);
+        await using var waitingCommand = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%pg_advisory_xact_lock%')", monitorConnection);
+        while (!(bool)(await waitingCommand.ExecuteScalarAsync(timeout.Token))!)
+            await Task.Delay(50, timeout.Token);
+
+        clock.UtcNow = clock.UtcNow.AddSeconds(1);
+        db.ContactRequests.AddRange(
+            new ContactRequest { Id = Guid.NewGuid(), SenderUserId = interested.Id, RecipientUserId = viewer.Id, SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId, State = ContactState.Pending, CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = clock.UtcNow.AddDays(1) },
+            new ContactRequest { Id = Guid.NewGuid(), SenderUserId = viewer.Id, RecipientUserId = excluded.Id, SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId, State = ContactState.Pending, CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = clock.UtcNow.AddDays(1) });
+        await db.SaveChangesAsync(timeout.Token);
+        await transaction.CommitAsync(timeout.Token);
+
+        Assert.Equal(BatchCreationStatus.Created, await generation);
+        var items = await db.RecommendationItems.AsNoTracking().OrderBy(item => item.SortOrder).ToListAsync(timeout.Token);
+        Assert.Equal(new[] { interested.Id, ordinary.Id }, items.Select(item => item.CandidateUserId));
+    }
+
+    [Fact]
     public async Task WhenWorkerStartsThenItCreatesBatchesForEligibleViewersOnly()
     {
         using var services = await CreateServicesAsync();
@@ -429,7 +681,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         var options = Options.Create(new MatchingOptions { NewRecommendationsPerUserPerDay = dailyLimit, MaxUnseenRecommendations = unseenLimit });
         var evaluator = new MatchEvaluationService(eligibility, input);
         var clock = timeProvider ?? TimeProvider.System;
-        var screening = new CandidateScreeningService(db, account, evaluator, input, options, NullLogger<CandidateScreeningService>.Instance);
+        var screening = new CandidateScreeningService(db, account, evaluator, input, options, clock, NullLogger<CandidateScreeningService>.Instance);
         return new RecommendationBatchService(db, screening, account, eligibility, input, options, clock);
     }
 
@@ -460,7 +712,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         return provider;
     }
 
-    private static CandidateScreeningService CreateScreeningService(IServiceProvider services)
+    private static CandidateScreeningService CreateScreeningService(IServiceProvider services, TimeProvider? timeProvider = null, int minimumScore = 100)
     {
         var db = services.GetRequiredService<ApplicationDbContext>();
         var account = new AccountEligibilityService(db, services.GetRequiredService<UserManager<ApplicationUser>>(), Options.Create(new ContactOptions()));
@@ -470,7 +722,8 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
             account,
             evaluator,
             new ScoringInputService(db),
-            Options.Create(new MatchingOptions { MinimumCompatibilityScore = 100 }),
+            Options.Create(new MatchingOptions { MinimumCompatibilityScore = minimumScore }),
+            timeProvider ?? TimeProvider.System,
             NullLogger<CandidateScreeningService>.Instance);
     }
 

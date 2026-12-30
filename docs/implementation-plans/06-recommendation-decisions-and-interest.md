@@ -1,25 +1,191 @@
 # Phase 6: Recommendation Decisions and Interest
 
 ## Goal
-Present finite recommendations in the Blazor client and capture server-authorized pass, save, and interest decisions.
+Members see their small set of recommendations in the app and can pass, save, or show interest. The server checks every action.
 
-## Prerequisites
-- Phase 5 complete.
+## What exists today
 
-## Increments
-1. Add recommendation contracts and a typed WASM client for list/retrieval and decision operations.
-2. Build a routed, authorized recommendation page that displays the finite current set rather than an endless/swipe interface.
-3. Render a qualitative compatibility band, evidence coverage, two or three grounded commonalities, and an optional supported conversation starter.
-4. Add accessible pass, save, interest, block, and report entry points. Persist decision changes server-side against the viewer’s batch item.
-5. On pass, retain the passed decision so that candidate is never recommended again to the viewer, without disclosing the candidate’s later state. Acquire the same per-viewer lock used by batch creation when changing decisions, so a pass cannot race with batch persistence.
-6. On interest, validate that the viewer and candidate remain eligible, in the recommendation relationship, and intent-compatible before creating/updating pending contact state.
+| Area | In place |
+| --- | --- |
+| Hosting | ASP.NET Core server, Blazor WebAssembly client, shared contracts, PostgreSQL, cookie sign-in. |
+| Eligibility | `AccountEligibilityService` (one account) and `MatchEligibilityService` (a pair, including blocks and intents). |
+| Matching | Scoring, coverage, and up to three shared categories. Labels are translated in `MatchingResource`. |
+| Batches | `CandidateScreeningService`, `RecommendationBatchService` (per-viewer database lock), and `RecommendationBatchWorker`. The worker is off unless `Matching:StartRecommendationWorkerAtLaunch` is `true`. |
+| Reading | `GET api/recommendations`, `/current`, and `/availability`. |
+| Data | `RecommendationItem.Decision` and `DecidedAt`; `ContactRequest`, `Conversation`, `UserBlock`, `UserReport`. |
+| Client | No recommendation page or typed client. Shared HTTP code is in `MeetCampus.Client/Shared/`. |
 
-## Privacy and UX rules
-- Do not show exact scores or private matching data.
-- Do not reveal whether someone passed, ignored, blocked, or became unavailable.
-- Do not offer profile browsing, custom discovery, or pagination.
+Passing, saving, and interest need no new tables or columns.
 
-## Tests and exit criteria
-- API tests prevent decisions on another viewer’s item, expired/non-current recommendation, blocked candidate, or ineligible account.
-- UI/component tests cover empty, eligible, and decision-updated states.
-- Recommendation content is localized, keyboard-accessible, and uses only contract data approved for display.
+## Fix before adding decisions
+
+### 1. Returning interest: contact-history fix implemented
+Previously any contact request between two people removed them from each other's recommendations. Screening, batch creation, and reading now use these rules:
+- A pending, unexpired request **from the candidate to the viewer** does not exclude the candidate.
+- Every other contact request, in either direction, still excludes the candidate, including when another request is active.
+- A request expiring at or before the current time, or missing `ExpiresAt`, is not an active incoming request.
+- Safe recommendation cards return `HasIncomingInterest` so the eventual client can show that the candidate sent a request. There is no request inbox or notification UI yet.
+- In a new batch, people with a pending request to the viewer go first, within the normal daily limit. They must still pass every other check. Batch creation rechecks priority and contact history after taking its lock.
+
+This replaces the earlier Phase 5 rule that excluded all contact history. The full-inbox behavior in fix 2 remains unchanged.
+
+### 2. A full inbox blocks the member's own actions
+A member who reaches the weekly incoming limit is treated as ineligible. They see no recommendations and cannot answer the requests they received.
+
+New rule: the incoming limit only stops generating new recommendation for that member, but it should not stops **new** requests to that member.
+
+### 3. Smaller gaps in the list API
+- Deleting invalid unseen items must use the same per-viewer lock as batch creation.
+- The server does not set the request language, so category names are not reliably French. Accept `?culture=en|fr`, as the questionnaire API does, and pass it to `CultureHelper`.
+- Return the match label as a code (`Potential`, `Good`, `Strong`) and translate it in the client.
+- Remove `CandidateUserId` from the card. Actions use the item ID.
+- Remove the duplicate `Cards`/`Items` properties.
+- Keep the label thresholds in one place, shared with `MatchExplanationService`.
+- Add the missing Phase 5 retrieval tests.
+
+## Decision rules
+
+| Current | Allowed next |
+| --- | --- |
+| Unseen | Saved, Passed, Interested |
+| Saved | Passed, Interested |
+| Passed | Final |
+| Interested | Final in this phase (cancelling is Phase 7) |
+
+- Sending the same decision again succeeds and changes nothing.
+- A different decision on a final item is rejected.
+- "Current" means Unseen or Saved. Items have no separate expiry.
+- Screening must also exclude `Interested` items.
+- A pass is permanent and private. It does not change the other person's pending request, which simply expires.
+
+## API
+
+All endpoints are in `RecommendationsController`, require sign-in, and take the viewer from the cookie only.
+
+| Endpoint | Effect |
+| --- | --- |
+| `POST api/recommendations/{itemId}/pass` | Mark Passed |
+| `POST api/recommendations/{itemId}/save` | Mark Saved |
+| `POST api/recommendations/{itemId}/interest` | Mark Interested and record the request |
+
+- Require `[ValidateAntiForgeryToken]`.
+- Add a `recommendation-decisions` rate limit per signed-in user, starting at 30 per minute. Do not reuse the `verification` limit.
+- Return `RecommendationDecisionResponse(Guid ItemId, string Decision)`.
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Saved, or already in that state |
+| 401 | Not signed in |
+| 400 | Missing or invalid antiforgery token |
+| 404 | Item does not exist or belongs to someone else |
+| 409 | `unavailable`, `already_decided`, or `pending_limit_reached` |
+| 429 | Too many requests |
+
+Return `unavailable` for every block, pause, suspension, opt-out, or full inbox, so the reason stays private.
+
+## Server logic
+
+Add `RecommendationDecisionService` under `MeetCampus/Features/Recommendations/Services/`.
+
+1. Find the item by item ID **and** viewer ID. Return 404 if none.
+2. Start a transaction.
+3. Lock both members using the existing recommendation lock, always in ID order. This stops clashes with batch creation, stops two people creating separate requests at once, and protects both limits.
+4. Reload the item and apply the decision rules.
+5. Check again that both accounts are eligible, there is no block, intents match, and contact history allows it.
+6. Set `Decision` and `DecidedAt` using `TimeProvider`.
+7. Save and commit.
+
+Move the lock out of `RecommendationBatchService` into one small shared class. Phase 9 blocking must use it too.
+
+### Extra steps for interest
+1. Pick a shared intent. Both IDs on the request are that intent.
+2. If the other person already has a pending request to the viewer, do not create a second one. Phase 7 accepts that request and creates the conversation.
+3. Otherwise, check the sender has fewer than `MaxPendingOutbound` unexpired pending requests.
+4. Check the recipient is under `MaxInboundPerRolling7Days`.
+5. Add a `Pending` request with `ExpiresAt` set from `PendingExpiryDays`.
+
+Phase boundary: this phase creates pending requests and enforces both limits. Phase 7 handles accept, expiry processing, cancel, and conversations, and reuses these limit checks. Until Phase 7 fills step 2, only record the viewer's `Interested` decision in that case. Do not release the interest button to real users before then.
+
+## Client
+
+Under `MeetCampus.Client/Features/Recommendations/`:
+- `HttpClients/IRecommendationClient.cs` and `RecommendationClient.cs`, registered in `MeetCampus.Client/Program.cs`.
+- `Pages/Recommendations.razor` at `/recommendations`, with `[Authorize]`.
+- `Components/RecommendationCard.razor`.
+- `Resources/RecommendationsResource` in English and French. Reuse the match labels in `MatchingResource`.
+
+Also:
+- Move the antiforgery token code from `AuthClient` into `Shared/` so both clients use it.
+- Add the page link to the desktop and mobile menus.
+
+The page needs these states:
+
+| State | Shows |
+| --- | --- |
+| Loading | Loading indicator |
+| Not eligible | Short message and a link to `/onboarding/status` |
+| Empty | "No recommendations right now" |
+| List | All current cards, saved ones marked; no paging or swiping |
+| Error | Message and retry button |
+
+Each card shows the match label, how much both people answered (as a percentage), up to three shared categories, the school, and the actions.
+- Show a clear indicator when `HasIncomingInterest` is true.
+- Ask for confirmation before passing.
+- Disable a card's buttons while its request runs.
+- Remove the card after pass or interest. Keep it, marked, after save.
+- On `unavailable`, reload the list and show a general message.
+- Use DaisyUI, real buttons with clear labels, visible focus, and announce results to screen readers.
+
+## Card photo
+
+Add `GET api/recommendations/{itemId}/image`. Run the same ownership and safety checks, then send the avatar through the server from Garage with `Cache-Control: private, no-store`. This needs a download method on `S3ProfileImageStorage`. Do not send the storage key or a storage link to the browser.
+
+## Block and report
+Phase 9 builds these and adds them to the card. Do not show buttons that do nothing. Both must exist before a pilot release.
+
+## Build order
+Each step is a separate change.
+
+| Step | Work | Done when |
+| --- | --- | --- |
+| 1 | List API gaps | Retrieval tests pass in both languages |
+| 2 | Contact history and incoming limit rules | A and B can still see each other after A's request |
+| 3 | Pass and save API | Decision and lock tests pass |
+| 4 | Typed client and page with pass and save | All page states work by hand |
+| 5 | Interest API and button | Limit and simultaneous-request tests pass |
+| 6 | Card photo | Only the owner of a safe item can load it |
+
+To try it locally, set `Matching:StartRecommendationWorkerAtLaunch` to `true` so batches are created.
+
+## Tests
+
+Use PostgreSQL Testcontainers, plus at least a few full HTTP tests so routing, sign-in, antiforgery, and controller creation are covered.
+
+- Another member's item returns 404 and is unchanged.
+- Signed-out requests and requests without a token are rejected.
+- Blocked, ineligible, and non-current items cannot be changed.
+- Every allowed and rejected move in the decision table, including repeats.
+- A passed person is never recommended again.
+- Two interest clicks create one request.
+- A and B showing interest at the same time creates one request.
+- Parallel requests cannot exceed either limit.
+- A decision running beside batch creation leaves correct data.
+- A member with a full inbox can still see cards and return interest.
+- Responses contain no scores, emails, answers, candidate IDs, storage keys, or private reasons.
+
+There is no component test project. Check the page by hand unless adding one is approved.
+
+## Decisions needed
+
+| Question | Suggested default |
+| --- | --- |
+| What name is shown? Profiles have no display name, which `mvp-spec.md` requires. | Add `DisplayName` to the profile before release (Phase 3 work; you manage the migration). Never derive it from email. |
+| Which intent is used when two are shared? | Study partner, then activity partner, friendship, dating. Confirm this, or let the member choose. |
+| Limit on saved items? | 9, the same as the unseen limit. |
+| Show a conversation starter? | Not yet. Profiles do not store one. |
+| Show the school? | Yes. |
+
+## Exit criteria
+- A member can see, save, pass, and show interest from the app, in English and French, using only the keyboard.
+- Server tests above pass, and the solution builds.
+- No private matching data or reasons reach the browser.

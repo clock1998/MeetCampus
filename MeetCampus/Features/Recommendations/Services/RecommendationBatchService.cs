@@ -116,7 +116,16 @@ public sealed class RecommendationBatchService(
     private async Task AddEligibleCandidatesAsync(
         RecommendationBatch batch, IReadOnlyList<ScreenedCandidate> candidates, int capacity, CancellationToken cancellationToken)
     {
-        foreach (var candidate in candidates)
+        var incomingIds = await dbContext.ContactRequests.AsNoTracking()
+            .ActiveIncoming(batch.ViewerUserId, timeProvider.GetUtcNow())
+            .Select(request => request.SenderUserId)
+            .ToListAsync(cancellationToken);
+        var incoming = incomingIds.ToHashSet();
+        var orderedCandidates = candidates.OrderByDescending(candidate => incoming.Contains(candidate.CandidateUserId))
+            .ThenByDescending(candidate => candidate.Score.Score)
+            .ThenBy(candidate => candidate.CandidateUserId);
+
+        foreach (var candidate in orderedCandidates)
         {
             if (batch.Items.Count >= capacity)
                 break;
@@ -178,7 +187,7 @@ public sealed class RecommendationBatchService(
     }
 
     private Task<bool> HasContactHistoryAsync(Guid viewerId, Guid candidateId, CancellationToken cancellationToken) =>
-        dbContext.ContactRequests.AsNoTracking().AnyAsync(request =>
-            (request.SenderUserId == viewerId && request.RecipientUserId == candidateId)
-            || (request.SenderUserId == candidateId && request.RecipientUserId == viewerId), cancellationToken);
+        dbContext.ContactRequests.AsNoTracking()
+            .BlockingHistory(viewerId, timeProvider.GetUtcNow())
+            .AnyAsync(request => request.SenderUserId == candidateId || request.RecipientUserId == candidateId, cancellationToken);
 }

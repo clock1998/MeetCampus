@@ -99,7 +99,8 @@ public sealed class AccountEligibilityServiceTests(PostgreSqlContainerFixture fi
         var user = await CreateEligibleMemberAsync(dbContext, userManager, validAnswer: true);
         var controller = new RecommendationsController(
             new AccountEligibilityService(dbContext, userManager, Options.Create(new ContactOptions())),
-            userManager);
+            userManager,
+            retrievalService: null!);
         controller.ControllerContext = CreateControllerContext(user.Id);
 
         var result = await controller.GetAvailabilityAsync(TestContext.Current.CancellationToken);
@@ -123,7 +124,8 @@ public sealed class AccountEligibilityServiceTests(PostgreSqlContainerFixture fi
         Assert.True(createResult.Succeeded);
         var controller = new RecommendationsController(
             new AccountEligibilityService(dbContext, userManager, Options.Create(new ContactOptions())),
-            userManager);
+            userManager,
+            retrievalService: null!);
         controller.ControllerContext = CreateControllerContext(user.Id);
 
         var result = await controller.GetAvailabilityAsync(TestContext.Current.CancellationToken);

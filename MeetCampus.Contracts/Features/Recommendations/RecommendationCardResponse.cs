@@ -6,4 +6,5 @@ public sealed record RecommendationCardResponse(
     string MatchLabel,
     decimal Coverage,
     IReadOnlyList<string> CategoryNames,
-    string? SchoolName);
+    string? SchoolName,
+    bool HasIncomingInterest);

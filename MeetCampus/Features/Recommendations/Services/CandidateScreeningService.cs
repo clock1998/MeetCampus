@@ -18,6 +18,7 @@ public sealed class CandidateScreeningService(
     MatchEvaluationService matchEvaluationService,
     ScoringInputService scoringInputService,
     IOptions<MatchingOptions> matchingOptions,
+    TimeProvider timeProvider,
     ILogger<CandidateScreeningService> logger)
 {
     public async Task<CandidateScreeningResult> ScreenAsync(ApplicationUser viewer, CancellationToken cancellationToken = default)
@@ -37,12 +38,14 @@ public sealed class CandidateScreeningService(
 
         var excludedCandidateIds = dbContext.RecommendationItems.AsNoTracking()
             .Where(item => item.RecommendationBatch.ViewerUserId == viewer.Id);
+        var now = timeProvider.GetUtcNow();
+        var blockingHistory = dbContext.ContactRequests.AsNoTracking().BlockingHistory(viewer.Id, now);
+        var incomingRequests = dbContext.ContactRequests.AsNoTracking().ActiveIncoming(viewer.Id, now);
 
         var candidateIds = await dbContext.Users.AsNoTracking()
             .Where(candidate => candidate.Id != viewer.Id
-                && !dbContext.ContactRequests.Any(request =>
-                    request.SenderUserId == viewer.Id && request.RecipientUserId == candidate.Id
-                    || request.SenderUserId == candidate.Id && request.RecipientUserId == viewer.Id)
+                && !blockingHistory.Any(request =>
+                    request.SenderUserId == candidate.Id || request.RecipientUserId == candidate.Id)
                 && !dbContext.UserBlocks.Any(block =>
                     block.BlockerUserId == viewer.Id && block.BlockedUserId == candidate.Id
                     || block.BlockerUserId == candidate.Id && block.BlockedUserId == viewer.Id)
@@ -50,27 +53,33 @@ public sealed class CandidateScreeningService(
                     && (item.Decision == RecommendationDecision.Unseen
                         || item.Decision == RecommendationDecision.Saved
                         || item.Decision == RecommendationDecision.Passed)))
-            .Select(candidate => candidate.Id)
+            .Select(candidate => new
+            {
+                candidate.Id,
+                HasIncomingRequest = incomingRequests.Any(request => request.SenderUserId == candidate.Id)
+            })
             .ToListAsync(cancellationToken);
 
-        var screenedCandidates = new List<ScreenedCandidate>();
-        foreach (var candidateId in candidateIds)
+        var screenedCandidates = new List<(ScreenedCandidate Candidate, bool HasIncomingRequest)>();
+        foreach (var candidate in candidateIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var evaluation = await matchEvaluationService.EvaluateAsync(viewer.Id, candidateId, cancellationToken);
+            var evaluation = await matchEvaluationService.EvaluateAsync(viewer.Id, candidate.Id, cancellationToken);
             if (evaluation.Status != MatchEvaluationStatus.Completed
                 || evaluation.Score?.Score is not decimal score
                 || score < matchingOptions.Value.MinimumCompatibilityScore
                 || evaluation.Explanation is null)
                 continue;
 
-            var input = await scoringInputService.LoadAsync(viewer.Id, candidateId, cancellationToken);
-            screenedCandidates.Add(new ScreenedCandidate(candidateId, evaluation.Score, evaluation.Explanation, ScoringInputFingerprint.Create(input)));
+            var input = await scoringInputService.LoadAsync(viewer.Id, candidate.Id, cancellationToken);
+            screenedCandidates.Add((new ScreenedCandidate(candidate.Id, evaluation.Score, evaluation.Explanation, ScoringInputFingerprint.Create(input)), candidate.HasIncomingRequest));
         }
 
         var orderedCandidates = screenedCandidates
-            .OrderByDescending(candidate => candidate.Score.Score)
-            .ThenBy(candidate => candidate.CandidateUserId)
+            .OrderByDescending(candidate => candidate.HasIncomingRequest)
+            .ThenByDescending(candidate => candidate.Candidate.Score.Score)
+            .ThenBy(candidate => candidate.Candidate.CandidateUserId)
+            .Select(candidate => candidate.Candidate)
             .ToArray();
         await transaction.CommitAsync(cancellationToken);
         return new CandidateScreeningResult(true, orderedCandidates);
