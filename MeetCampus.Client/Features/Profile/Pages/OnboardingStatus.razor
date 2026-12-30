@@ -58,11 +58,15 @@
                             </button>
                         </li>
                     }
-                    @if ((eligibility.Failures & (AccountEligibilityFailure.AccountNotActive | AccountEligibilityFailure.RecipientCapacityReached | AccountEligibilityFailure.ModerationRestriction)) != AccountEligibilityFailure.None)
+                    @if ((eligibility.Failures & (AccountEligibilityFailure.AccountNotActive | AccountEligibilityFailure.ModerationRestriction)) != AccountEligibilityFailure.None)
                     {
                         <li><p class="text-base-content/70">@L["OnboardingStatus_AccountRestriction"]</p></li>
                     }
                 </ul>
+            }
+            @if (!isLoading && !hasError && eligibility is not null && eligibility.Failures.HasFlag(AccountEligibilityFailure.RecipientCapacityReached))
+            {
+                <p class="text-base-content/70 mt-4" role="status">@L["OnboardingStatus_RecommendationGenerationPaused"]</p>
             }
         </section>
     </div>

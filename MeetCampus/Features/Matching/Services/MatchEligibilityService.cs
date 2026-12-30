@@ -51,7 +51,8 @@ public sealed class MatchEligibilityService(ApplicationDbContext dbContext, Acco
 
         var firstFailures = firstEligibility.Failures;
         var secondFailures = secondEligibility.Failures;
-        if (((firstFailures | secondFailures) & ~AccountEligibilityFailure.AnswersIncomplete) != AccountEligibilityFailure.None)
+        var deferredFailures = AccountEligibilityFailure.AnswersIncomplete | AccountEligibilityFailure.RecipientCapacityReached;
+        if (((firstFailures | secondFailures) & ~deferredFailures) != AccountEligibilityFailure.None)
             return MatchEvaluationStatus.Ineligible;
 
         var blocked = await dbContext.UserBlocks.AsNoTracking().AnyAsync(

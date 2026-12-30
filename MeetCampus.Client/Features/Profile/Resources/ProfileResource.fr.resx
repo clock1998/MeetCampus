@@ -129,5 +129,6 @@
   <data name="OnboardingStatus_EmailLink" xml:space="preserve"><value>Vérifier votre adresse courriel</value></data>
   <data name="OnboardingStatus_OptInAction" xml:space="preserve"><value>Accepter d’être visible</value></data>
   <data name="OnboardingStatus_OptInUpdating" xml:space="preserve"><value>Mise à jour...</value></data>
-  <data name="OnboardingStatus_AccountRestriction" xml:space="preserve"><value>La visibilité est indisponible en raison de l’état du compte, de la capacité de demandes ou d’une restriction de sécurité.</value></data>
+  <data name="OnboardingStatus_AccountRestriction" xml:space="preserve"><value>La visibilité est indisponible en raison de l’état du compte ou d’une restriction de sécurité.</value></data>
+  <data name="OnboardingStatus_RecommendationGenerationPaused" xml:space="preserve"><value>Les nouvelles recommandations sont temporairement suspendues en raison de vos demandes reçues récemment. Vos recommandations existantes restent disponibles si vous remplissez les autres conditions.</value></data>
 </root>

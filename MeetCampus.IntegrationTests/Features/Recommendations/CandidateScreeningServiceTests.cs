@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using MeetCampus.Configuration;
 using MeetCampus.Contracts.Features.Administration;
+using MeetCampus.Contracts.Features.Auth;
 using MeetCampus.Contracts.Features.Recommendations;
 using MeetCampus.Data;
 using MeetCampus.Data.Contact;
@@ -196,6 +197,7 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         var batch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(now.UtcDateTime), CreatedAt = now };
         batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = candidate.Id, Decision = RecommendationDecision.Unseen });
         db.RecommendationBatches.Add(batch);
+        await AddInboundRequestsAsync(db, viewer.Id, 4, now);
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
 
         await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
@@ -209,6 +211,12 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
         client.DefaultRequestHeaders.Add("Cookie", $"{options.Cookie.Name}={options.TicketDataFormat.Protect(ticket)}");
 
+        using var availabilityResponse = await client.GetAsync("/api/recommendations/availability", TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, availabilityResponse.StatusCode);
+        var availability = await availabilityResponse.Content.ReadFromJsonAsync<RecommendationAvailabilityResponse>(TestContext.Current.CancellationToken);
+        Assert.NotNull(availability);
+        Assert.True(availability.IsAvailable);
+
         using var response = await client.GetAsync("/api/recommendations/current", TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var payload = await response.Content.ReadFromJsonAsync<RecommendationListResponse>(TestContext.Current.CancellationToken);
@@ -216,6 +224,149 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         var card = Assert.Single(payload.Recommendations);
         Assert.Equal(candidate.Id, card.CandidateUserId);
         Assert.True(card.HasIncomingInterest);
+    }
+
+    [Fact]
+    public async Task WhenViewerReachesIncomingThresholdThenExistingRecommendationsRemainAndBatchGenerationResumesAfterWindow()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (requester, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (saved, _) = await CreateUserAsync(scope.ServiceProvider);
+        var (newCandidate, _) = await CreateUserAsync(scope.ServiceProvider);
+        foreach (var user in new[] { viewer, requester, saved, newCandidate })
+            AddAnswer(db, user, question, "yes");
+        var now = DateTimeOffset.UtcNow;
+        db.ContactRequests.Add(new ContactRequest
+        {
+            Id = Guid.NewGuid(), SenderUserId = requester.Id, RecipientUserId = viewer.Id,
+            SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId,
+            State = ContactState.Pending, CreatedAt = now, ExpiresAt = now.AddDays(1)
+        });
+        var batch = new RecommendationBatch { Id = Guid.NewGuid(), ViewerUserId = viewer.Id, BatchDate = DateOnly.FromDateTime(now.UtcDateTime.AddDays(-1)), CreatedAt = now.AddDays(-1) };
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = requester.Id, SortOrder = 0, Decision = RecommendationDecision.Unseen });
+        batch.Items.Add(new RecommendationItem { Id = Guid.NewGuid(), CandidateUserId = saved.Id, SortOrder = 1, Decision = RecommendationDecision.Saved });
+        db.RecommendationBatches.Add(batch);
+        await AddInboundRequestsAsync(db, viewer.Id, 4, now);
+        await AddInboundRequestsAsync(db, requester.Id, 5, now);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var account = scope.ServiceProvider.GetRequiredService<AccountEligibilityService>();
+        var matching = new MatchEligibilityService(db, account);
+        var retrieval = new RecommendationRetrievalService(db, account, matching, TimeProvider.System);
+        var batchService = CreateBatchService(scope.ServiceProvider, 1, 3);
+
+        var eligibility = await account.GetEligibilityAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.Equal(AccountEligibilityFailure.RecipientCapacityReached, eligibility.Failures);
+        Assert.True(eligibility.IsEligibleForDiscoverability);
+        Assert.False(eligibility.IsEligibleForRecommendationGeneration);
+        Assert.True(await matching.IsEligibleForMatchingAsync(viewer, requester, TestContext.Current.CancellationToken));
+        var current = await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.True(current.IsAvailable);
+        Assert.Equal(new[] { requester.Id, saved.Id }, current.Recommendations.Select(card => card.CandidateUserId));
+        Assert.True(current.Recommendations[0].HasIncomingInterest);
+        Assert.False(current.Recommendations[1].HasIncomingInterest);
+        Assert.Equal(BatchCreationStatus.ViewerIneligible, await batchService.CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken));
+        Assert.Equal(1, await db.RecommendationBatches.CountAsync(TestContext.Current.CancellationToken));
+
+        var lifecycle = await db.AccountLifecycles.SingleAsync(item => item.ApplicationUserId == viewer.Id, TestContext.Current.CancellationToken);
+        lifecycle.DiscoverabilityOptIn = false;
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        Assert.False((await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken)).IsAvailable);
+        Assert.Equal(2, await db.RecommendationItems.CountAsync(TestContext.Current.CancellationToken));
+        lifecycle.DiscoverabilityOptIn = true;
+        var olderRequests = await db.ContactRequests.Where(request => request.RecipientUserId == viewer.Id && request.SenderUserId != requester.Id).ToListAsync(TestContext.Current.CancellationToken);
+        foreach (var request in olderRequests)
+            request.CreatedAt = now.AddDays(-8);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        eligibility = await account.GetEligibilityAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.True(eligibility.IsEligibleForRecommendationGeneration);
+        Assert.Equal(BatchCreationStatus.Created, await batchService.CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken));
+        var newItem = await db.RecommendationItems.AsNoTracking().SingleAsync(item => item.RecommendationBatchId != batch.Id, TestContext.Current.CancellationToken);
+        Assert.Equal(newCandidate.Id, newItem.CandidateUserId);
+    }
+
+    [Fact]
+    public async Task WhenIncomingCountReachesThresholdThenGenerationResumesAfterRollingWindow()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, _) = await CreateUserAsync(scope.ServiceProvider);
+        var account = scope.ServiceProvider.GetRequiredService<AccountEligibilityService>();
+        var now = new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
+
+        await AddInboundRequestsAsync(db, viewer.Id, 4, now);
+        Assert.True(await account.HasRecipientCapacityAsync(viewer.Id, now, TestContext.Current.CancellationToken));
+        await AddInboundRequestsAsync(db, viewer.Id, 1, now);
+        Assert.False(await account.HasRecipientCapacityAsync(viewer.Id, now, TestContext.Current.CancellationToken));
+        await AddInboundRequestsAsync(db, viewer.Id, 1, now);
+        Assert.False(await account.HasRecipientCapacityAsync(viewer.Id, now.AddDays(7), TestContext.Current.CancellationToken));
+        Assert.True(await account.HasRecipientCapacityAsync(viewer.Id, now.AddDays(7).AddTicks(10), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task WhenIncomingThresholdIsReachedAfterScreeningThenBatchIsNotCreated()
+    {
+        using var services = await CreateServicesAsync();
+        await using var setup = services.CreateAsyncScope();
+        var db = setup.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(setup.ServiceProvider);
+        var (candidate, _) = await CreateUserAsync(setup.ServiceProvider);
+        AddAnswer(db, viewer, question, "yes");
+        AddAnswer(db, candidate, question, "yes");
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(TestContext.Current.CancellationToken);
+        await using var lockCommand = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@key, 0))", connection, transaction);
+        lockCommand.Parameters.AddWithValue("key", $"MeetCampus:recommendations:{viewer.Id:D}");
+        await lockCommand.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        await using var generationScope = services.CreateAsyncScope();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var generation = CreateBatchService(generationScope.ServiceProvider, 1, 1).CreateDailyBatchAsync(viewer, timeout.Token);
+        await using var monitorConnection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await monitorConnection.OpenAsync(timeout.Token);
+        await using var waitingCommand = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%pg_advisory_xact_lock%')", monitorConnection);
+        while (!(bool)(await waitingCommand.ExecuteScalarAsync(timeout.Token))!)
+            await Task.Delay(50, timeout.Token);
+
+        await AddInboundRequestsAsync(db, viewer.Id, 5, DateTimeOffset.UtcNow);
+        await transaction.CommitAsync(timeout.Token);
+        Assert.Equal(BatchCreationStatus.ViewerIneligible, await generation);
+        Assert.False(await db.RecommendationBatches.AnyAsync(timeout.Token));
+    }
+
+    [Fact]
+    public async Task WhenCandidateReachesIncomingThresholdThenTheyRemainDiscoverableButOtherRestrictionsStillApply()
+    {
+        using var services = await CreateServicesAsync();
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var (viewer, question) = await CreateUserAsync(scope.ServiceProvider);
+        var (candidate, _) = await CreateUserAsync(scope.ServiceProvider);
+        AddAnswer(db, viewer, question, "yes");
+        AddAnswer(db, candidate, question, "yes");
+        await AddInboundRequestsAsync(db, candidate.Id, 5, DateTimeOffset.UtcNow);
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        var account = scope.ServiceProvider.GetRequiredService<AccountEligibilityService>();
+        var eligibility = await account.GetEligibilityAsync(candidate, TestContext.Current.CancellationToken);
+        Assert.Equal(AccountEligibilityFailure.RecipientCapacityReached, eligibility.Failures);
+        Assert.True(eligibility.IsEligibleForDiscoverability);
+        var screening = await CreateScreeningService(scope.ServiceProvider).ScreenAsync(viewer, TestContext.Current.CancellationToken);
+        Assert.Equal(candidate.Id, Assert.Single(screening.Candidates).CandidateUserId);
+        Assert.Equal(BatchCreationStatus.Created, await CreateBatchService(scope.ServiceProvider, 1, 1).CreateDailyBatchAsync(viewer, TestContext.Current.CancellationToken));
+        var retrieval = new RecommendationRetrievalService(db, account, new MatchEligibilityService(db, account), TimeProvider.System);
+        Assert.Equal(candidate.Id, Assert.Single((await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken)).Recommendations).CandidateUserId);
+
+        var lifecycle = await db.AccountLifecycles.SingleAsync(item => item.ApplicationUserId == candidate.Id, TestContext.Current.CancellationToken);
+        lifecycle.DiscoverabilityOptIn = false;
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        Assert.Empty((await retrieval.GetCurrentAsync(viewer, TestContext.Current.CancellationToken)).Recommendations);
     }
 
     [Fact]
@@ -762,6 +913,22 @@ public sealed class CandidateScreeningServiceTests(PostgreSqlContainerFixture fi
         }
         await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         return (user, question);
+    }
+
+    private static async Task AddInboundRequestsAsync(ApplicationDbContext db, Guid recipientId, int count, DateTimeOffset now)
+    {
+        for (var index = 0; index < count; index++)
+        {
+            var senderId = Guid.NewGuid();
+            db.Users.Add(new ApplicationUser { Id = senderId, UserName = $"sender-{senderId:N}" });
+            db.ContactRequests.Add(new ContactRequest
+            {
+                Id = Guid.NewGuid(), SenderUserId = senderId, RecipientUserId = recipientId,
+                SenderIntentId = FriendshipIntentId, RecipientIntentId = FriendshipIntentId,
+                State = ContactState.Pending, CreatedAt = now, ExpiresAt = now.AddDays(1)
+            });
+        }
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
     }
 
     private static void AddAnswer(ApplicationDbContext db, ApplicationUser user, Question question, string optionCode)

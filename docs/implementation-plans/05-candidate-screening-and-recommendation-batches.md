@@ -13,6 +13,7 @@ Generate a small daily set of recommendations for eligible members, then provide
 
 ## MVP decisions
 - Use existing configuration: by default, up to **3 new recommendations per viewer per UTC day**, **9 unseen** at most, and minimum compatibility score **30**. Read settings rather than hardcoding defaults. A passed candidate is excluded permanently for that viewer.
+- Pause new batches for a viewer at the incoming-request threshold; keep existing safe recommendations visible and do not exclude that person as a candidate solely because of the threshold. Resume generation when the rolling count drops below it.
 - Keep unseen recommendations until decided or removed because they become ineligible. For this plan, saved items do not count as unseen.
 - Prioritize candidates with an active incoming request; within each group sort by unrounded compatibility score descending, then candidate ID ascending. Do not use a seed or popularity and activity signals.
 - An unexpired pending request from the candidate to the viewer is allowed. Any other contact history in either direction excludes the candidate, even if an active incoming request also exists. A request with no expiry or an expiry at or before now is not active. Independently enforce blocks in both directions.

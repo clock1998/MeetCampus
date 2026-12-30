@@ -17,7 +17,7 @@ public sealed class AccountEligibilityService(
     UserManager<ApplicationUser> userManager,
     IOptions<ContactOptions> contactOptions)
 {
-    /// <summary>Checks all requirements for an account's discoverability.</summary>
+    /// <summary>Checks discoverability requirements and the incoming-request threshold for generating recommendations.</summary>
     public async Task<AccountEligibilityResponse> GetEligibilityAsync(
         ApplicationUser user,
         CancellationToken cancellationToken = default)

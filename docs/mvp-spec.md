@@ -227,10 +227,10 @@ For the MVP mutual-interest flow, transition `pending` to `accepted` only when t
 Initial configurable defaults:
 
 - Maximum three pending outbound contact attempts per user.
-- Maximum five new inbound contact attempts per user per rolling seven days.
+- Five inbound contact attempts per rolling seven days as the default threshold for pausing new recommendation batches for that member.
 - Seven-day pending expiry.
 
-Enforce quotas transactionally. When a recipient reaches their inbound capacity, temporarily remove them from discoverability. Restore discoverability automatically when the rolling count falls below capacity, provided all other eligibility requirements remain satisfied.
+Enforce the outbound quota transactionally. At the incoming threshold, pause new recommendation batches for the recipient while keeping existing safe recommendations and discoverability. The threshold does not reject new requests. Resume batch generation when the rolling count falls below the threshold, provided all other eligibility requirements remain satisfied.
 
 ### 7.4 Messaging MVP
 
@@ -314,8 +314,8 @@ Before the pilot, verify:
 - [ ] Dating eligibility requires both users to select dating.
 - [ ] Mutual interest is required before unrestricted messaging.
 - [ ] Pending, accepted, expired, cancelled, and blocked contact transitions are validated server-side.
-- [ ] Quotas remain correct under concurrent attempts.
-- [ ] Recipient capacity removes a profile from discoverability temporarily and restores it when capacity is available.
+- [ ] The outbound quota remains correct under concurrent attempts.
+- [ ] At the incoming threshold, batch generation pauses for that member and resumes when the count falls; discoverability and existing safe recommendations remain available.
 - [ ] Blocks immediately prevent further contact and profile exposure.
 - [ ] Reports are available from recommendations and conversations.
 - [ ] Moderators can review reports and record audited actions.
@@ -371,7 +371,6 @@ contact:
   max_inbound_per_rolling_7_days: 5
   pending_expiry_days: 7
   require_mutual_interest_for_messaging: true
-  remove_recipient_from_discoverability_at_capacity: true
 
 privacy:
   university_email_public: false

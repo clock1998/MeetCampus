@@ -129,5 +129,6 @@
   <data name="OnboardingStatus_EmailLink" xml:space="preserve"><value>Verify your email address</value></data>
   <data name="OnboardingStatus_OptInAction" xml:space="preserve"><value>Opt in to discoverability</value></data>
   <data name="OnboardingStatus_OptInUpdating" xml:space="preserve"><value>Updating...</value></data>
-  <data name="OnboardingStatus_AccountRestriction" xml:space="preserve"><value>Discoverability is unavailable because of account status, contact capacity, or a safety restriction.</value></data>
+  <data name="OnboardingStatus_AccountRestriction" xml:space="preserve"><value>Discoverability is unavailable because of account status or a safety restriction.</value></data>
+  <data name="OnboardingStatus_RecommendationGenerationPaused" xml:space="preserve"><value>New recommendations are temporarily paused because of your recent incoming requests. Existing recommendations remain available if you meet the other requirements.</value></data>
 </root>

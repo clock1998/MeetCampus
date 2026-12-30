@@ -30,7 +30,7 @@ public sealed class CandidateScreeningService(
             cancellationToken);
 
         var viewerEligibility = await accountEligibilityService.GetEligibilityAsync(viewer, cancellationToken);
-        if (!viewerEligibility.IsEligibleForDiscoverability)
+        if (!viewerEligibility.IsEligibleForRecommendationGeneration)
         {
             await transaction.CommitAsync(cancellationToken);
             return new CandidateScreeningResult(false, []);

@@ -140,10 +140,10 @@ Use introduction requests rather than unrestricted messages to
 strangers.
 
 Initial configurable defaults: - Maximum pending introduction requests
-sent per user: 3. - Maximum new requests received per user per rolling 7
-days: 5. - Pending request expiry: 7 days. - A sender cannot create
-duplicate active requests to the same recipient. - A declined request
-cannot be repeatedly resent. - A block terminates the ability to
+sent per user: 3. - Incoming requests per rolling 7 days before pausing
+new recommendation batches for that member: 5. - Pending request expiry:
+7 days. - A sender cannot create duplicate active requests to the same
+recipient. - A declined request cannot be repeatedly resent. - A block terminates the ability to
 discover, request, or message the blocked account. - Do not show
 recipients' request counts or popularity counters. - Do not reveal
 whether a request was ignored, declined, or unavailable due to capacity;
@@ -164,11 +164,10 @@ A block transitions any active request to `blocked` and terminates related
 contact eligibility immediately. Either participant can end a
 conversation, block the other user, or report misconduct.
 
-When a recipient reaches the configured rolling incoming-request limit,
-the system must temporarily remove that recipient from discoverability.
-The user becomes discoverable again automatically when their rolling
-request count falls below the configured limit, provided all other
-eligibility requirements remain satisfied.
+For the current MVP, the incoming-request threshold pauses new recommendation
+batches for that member without removing discoverability or rejecting new
+requests. Generation resumes when the rolling count falls below the threshold
+and the other requirements are met. See section 7.3 of `mvp-spec.md`.
 
 All limits must be configurable and tested with a university pilot.
 
@@ -590,9 +589,9 @@ jurisdiction before launch.
 -   Enforce unique block pairs with clear directional semantics.
 -   Prevent duplicate active introduction requests for a
     sender-recipient pair.
--   Enforce active introduction-request states and recipient rolling
-    quotas transactionally; update temporary discoverability when the
-    recipient capacity is reached or becomes available again.
+-   Enforce active introduction-request states and the outbound quota
+    transactionally. For MVP incoming-threshold behavior, follow section 7.3
+    of `mvp-spec.md`.
 -   Enforce unique recommendation entries per batch and candidate.
 -   Index university, account status, discoverability, supported
     filters, and conversation message order.
@@ -741,9 +740,9 @@ Before launch, verify all of the following:
     exposure controls.
 -   [ ] Users with evidence coverage below the configured threshold do
     not appear in custom discovery.
--   [ ] Introduction quotas remain correct under concurrent requests.
--   [ ] Recipient request capacity temporarily removes the recipient
-    from discoverability and restores it when capacity becomes available.
+-   [ ] The outbound introduction quota remains correct under concurrent requests.
+-   [ ] At the MVP incoming threshold, new recommendation batches pause for
+    that member and resume below the threshold; discoverability remains available.
 -   [ ] Interest only opens an introduction request and conversation
     after both eligible users express matching interest.
 -   [ ] Unaccepted requests do not allow unrestricted messaging.
@@ -798,9 +797,8 @@ discovery:
 
 introduction_requests:
   max_pending_sent: 3
-  max_received_per_rolling_7_days: 5
+  max_received_per_rolling_7_days: 5  # MVP recommendation-generation threshold
   expiry_days: 7
-  remove_recipient_from_discoverability_at_capacity: true
   interest_requires_mutual_signal: true
   require_acceptance_before_unrestricted_messaging: true
 

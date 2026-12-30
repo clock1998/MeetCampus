@@ -58,8 +58,8 @@ Build a simple server-side service that compares two members' answers and calcul
 1. Profile setup requires one or two distinct, valid intents on the server. The client shows the limit in English and French and prevents selecting a third intent.
 2. `IntentCompatibilityService` checks intent codes using rules in code: identical supported intents match; different intents do not. This means dating matches only when both members select dating. Unknown intent codes cause a configuration error.
 3. With multiple selected intents, each direction needs at least one allowed pair, and both directions must pass. The current rules are the same in both directions.
-4. `MatchEligibilityService` rejects self-matches, checks each member through `AccountEligibilityService`, checks blocks in both directions, and then checks intents. The account check includes applicable moderation restrictions and recipient capacity. The pair service returns only a yes/no result.
-5. Recommendation and contact operations do not yet use this pair check. Later features must call it and recheck eligibility and safety before returning a profile or processing interest. Additional match restrictions remain pending until their rules are agreed.
+4. `MatchEligibilityService` rejects self-matches, checks each member through `AccountEligibilityService`, checks blocks in both directions, and then checks intents. Applicable moderation restrictions apply; reaching the incoming-request threshold alone does not make the pair ineligible. The pair service returns only a yes/no result.
+5. Recommendation and contact operations must call this pair check and recheck eligibility and safety before returning a profile or processing interest. Additional match restrictions remain pending until their rules are agreed.
 
 **Acceptance criteria:**
 - Dating requires both members to select dating. Current intent rules are identical in both directions.

@@ -62,7 +62,6 @@ public sealed class AccountEligibilityServiceTests : IDisposable
     [InlineData("image")]
     [InlineData("answers")]
     [InlineData("opt-in")]
-    [InlineData("capacity")]
     [InlineData("moderation")]
     public void WhenAnyRequirementIsMissingThenAccountIsNotEligibleForDiscoverability(string requirement)
     {
@@ -71,6 +70,25 @@ public sealed class AccountEligibilityServiceTests : IDisposable
         var result = eligibility.IsEligibleForDiscoverability;
 
         Assert.False(result);
+        Assert.False(eligibility.IsEligibleForRecommendationGeneration);
+    }
+
+    [Fact]
+    public void WhenIncomingThresholdIsReachedThenDiscoverabilityRemainsButNewRecommendationsArePaused()
+    {
+        var eligibility = MissingRequirement("capacity");
+
+        Assert.True(eligibility.IsEligibleForDiscoverability);
+        Assert.False(eligibility.IsEligibleForRecommendationGeneration);
+    }
+
+    [Fact]
+    public void WhenCapacityAndAnotherRequirementFailThenDiscoverabilityIsUnavailable()
+    {
+        var eligibility = new AccountEligibilityResponse(AccountEligibilityFailure.RecipientCapacityReached | AccountEligibilityFailure.ModerationRestriction);
+
+        Assert.False(eligibility.IsEligibleForDiscoverability);
+        Assert.False(eligibility.IsEligibleForRecommendationGeneration);
     }
 
     [Fact]

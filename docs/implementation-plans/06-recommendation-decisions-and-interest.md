@@ -27,12 +27,14 @@ Previously any contact request between two people removed them from each other's
 - Safe recommendation cards return `HasIncomingInterest` so the eventual client can show that the candidate sent a request. There is no request inbox or notification UI yet.
 - In a new batch, people with a pending request to the viewer go first, within the normal daily limit. They must still pass every other check. Batch creation rechecks priority and contact history after taking its lock.
 
-This replaces the earlier Phase 5 rule that excluded all contact history. The full-inbox behavior in fix 2 remains unchanged.
+This replaces the earlier Phase 5 rule that excluded all contact history.
 
-### 2. A full inbox blocks the member's own actions
-A member who reaches the weekly incoming limit is treated as ineligible. They see no recommendations and cannot answer the requests they received.
-
-New rule: the incoming limit only stops generating new recommendation for that member, but it should not stops **new** requests to that member.
+### 2. Incoming-request threshold: implemented
+- At the configured rolling seven-day threshold, new recommendation batches **for that member** are paused. Generation resumes once the count falls below the threshold and all other requirements are met.
+- Existing safe recommendations remain available, including cards with incoming interest. The threshold alone does not remove a member from other people's recommendations or make either person ineligible for matching.
+- The threshold does not reject new incoming requests. Request creation and returning interest are not implemented yet; those operations must follow this rule when added.
+- `RecipientCapacityReached` remains in the account status to explain why generation is paused. `IsEligibleForDiscoverability` excludes this flag, while `IsEligibleForRecommendationGeneration` includes it. The obsolete `RemoveRecipientFromDiscoverabilityAtCapacity` setting is removed.
+- The count continues to include requests in every state created in the past seven days, using `Contact:MaxInboundPerRolling7Days` as the threshold. Other eligibility and safety rules remain in force.
 
 ### 3. Smaller gaps in the list API
 - Deleting invalid unseen items must use the same per-viewer lock as batch creation.
@@ -81,7 +83,7 @@ All endpoints are in `RecommendationsController`, require sign-in, and take the 
 | 409 | `unavailable`, `already_decided`, or `pending_limit_reached` |
 | 429 | Too many requests |
 
-Return `unavailable` for every block, pause, suspension, opt-out, or full inbox, so the reason stays private.
+Return `unavailable` for every block, pause, suspension, or opt-out, so the reason stays private. The incoming-request threshold alone must not reject an action.
 
 ## Server logic
 
@@ -101,10 +103,10 @@ Move the lock out of `RecommendationBatchService` into one small shared class. P
 1. Pick a shared intent. Both IDs on the request are that intent.
 2. If the other person already has a pending request to the viewer, do not create a second one. Phase 7 accepts that request and creates the conversation.
 3. Otherwise, check the sender has fewer than `MaxPendingOutbound` unexpired pending requests.
-4. Check the recipient is under `MaxInboundPerRolling7Days`.
+4. Do not reject a request because the recipient has reached the incoming threshold.
 5. Add a `Pending` request with `ExpiresAt` set from `PendingExpiryDays`.
 
-Phase boundary: this phase creates pending requests and enforces both limits. Phase 7 handles accept, expiry processing, cancel, and conversations, and reuses these limit checks. Until Phase 7 fills step 2, only record the viewer's `Interested` decision in that case. Do not release the interest button to real users before then.
+Phase boundary: this phase creates pending requests and enforces the outbound limit. The incoming threshold only pauses batch generation. Phase 7 handles accept, expiry processing, cancel, and conversations. Until Phase 7 fills step 2, only record the viewer's `Interested` decision in that case. Do not release the interest button to real users before then.
 
 ## Client
 
@@ -168,9 +170,9 @@ Use PostgreSQL Testcontainers, plus at least a few full HTTP tests so routing, s
 - A passed person is never recommended again.
 - Two interest clicks create one request.
 - A and B showing interest at the same time creates one request.
-- Parallel requests cannot exceed either limit.
+- Parallel requests cannot exceed the outbound limit; reaching the incoming threshold does not reject requests.
 - A decision running beside batch creation leaves correct data.
-- A member with a full inbox can still see cards and return interest.
+- A member at the incoming threshold can still see cards and return interest; their batch generation resumes when the count falls below the threshold.
 - Responses contain no scores, emails, answers, candidate IDs, storage keys, or private reasons.
 
 There is no component test project. Check the page by hand unless adding one is approved.

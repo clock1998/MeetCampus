@@ -8,7 +8,6 @@ public sealed class ContactOptions : IValidatableObject
     public int MaxInboundPerRolling7Days { get; set; } = 5;
     public int PendingExpiryDays { get; set; } = 7;
     public bool RequireMutualInterestForMessaging { get; set; } = true;
-    public bool RemoveRecipientFromDiscoverabilityAtCapacity { get; set; } = true;
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
@@ -23,8 +22,5 @@ public sealed class ContactOptions : IValidatableObject
 
         if (!RequireMutualInterestForMessaging)
             yield return new ValidationResult("The MVP requires mutual interest before messaging.");
-
-        if (!RemoveRecipientFromDiscoverabilityAtCapacity)
-            yield return new ValidationResult("Recipients at capacity must be removed from discoverability.");
     }
 }

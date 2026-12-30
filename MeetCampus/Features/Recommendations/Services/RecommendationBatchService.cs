@@ -89,7 +89,7 @@ public sealed class RecommendationBatchService(
         var viewer = await dbContext.Users.AsNoTracking()
             .SingleOrDefaultAsync(user => user.Id == viewerId, cancellationToken);
         return viewer is not null
-            && (await accountEligibilityService.GetEligibilityAsync(viewer, cancellationToken)).IsEligibleForDiscoverability;
+            && (await accountEligibilityService.GetEligibilityAsync(viewer, cancellationToken)).IsEligibleForRecommendationGeneration;
     }
 
     // Serialize cooperating batch operations per viewer until the transaction commits or rolls back.
