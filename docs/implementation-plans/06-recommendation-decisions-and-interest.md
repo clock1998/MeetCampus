@@ -32,7 +32,7 @@ This replaces the earlier Phase 5 rule that excluded all contact history.
 ### 2. Incoming-request threshold: implemented
 - At the configured rolling seven-day threshold, new recommendation batches **for that member** are paused. Generation resumes once the count falls below the threshold and all other requirements are met.
 - Existing safe recommendations remain available, including cards with incoming interest. The threshold alone does not remove a member from other people's recommendations or make either person ineligible for matching.
-- The threshold does not reject new incoming requests. Request creation and returning interest are not implemented yet; those operations must follow this rule when added.
+- The threshold does not reject new incoming requests. One-sided request creation is implemented behind the disabled interest endpoint; Phase 7 must preserve this rule when adding mutual acceptance.
 - `RecipientCapacityReached` remains in the account status to explain why generation is paused. `IsEligibleForDiscoverability` excludes this flag, while `IsEligibleForRecommendationGeneration` includes it. The obsolete `RemoveRecipientFromDiscoverabilityAtCapacity` setting is removed.
 - The count continues to include requests in every state created in the past seven days, using `Contact:MaxInboundPerRolling7Days` as the threshold. Other eligibility and safety rules remain in force.
 
@@ -114,7 +114,7 @@ Phase boundary: this phase creates pending requests and enforces the outbound li
 
 ## Client
 
-Pass/save UI and typed client are implemented; manual keyboard and browser verification remains required. The interest button remains deferred until Phase 7.
+Pass/save UI and typed client are implemented. The user confirmed that the browser checks passed on 2026-12-30. The interest button remains deferred until Phase 7.
 
 Under `MeetCampus.Client/Features/Recommendations/`:
 - `HttpClients/IRecommendationClient.cs` and `RecommendationClient.cs`, registered in `MeetCampus.Client/Program.cs`.
@@ -149,7 +149,7 @@ Each card shows the candidate's display name and avatar, plus the saved and inco
 
 The avatar uses `GET api/recommendations/{itemId}/image`. The modal loads fresh details from `GET api/recommendations/{itemId}/details` and additional photos from `GET api/recommendations/{itemId}/images/{imageId}`. Every request rechecks ownership, current decision, and pair safety. Image data comes from Garage through the server; responses use `Cache-Control: private, no-store` and do not expose storage keys or signed links.
 
-The `DisplayName` property is non-nullable. The user-managed migration must first add a nullable `varchar(80)` column, backfill existing rows using the first email segment before the first period, then make the column non-nullable. New profiles and eligibility checks fall back to the same email-derived default when the stored name is blank, and members can save a replacement name.
+The `DisplayName` property is non-nullable, and the current initial migration creates it as non-nullable `varchar(80)`. For any existing database without this column, the user must manage the schema update and backfill existing rows from the first email segment before enforcing non-nullability. New profiles and eligibility checks fall back to the same email-derived default when the stored name is blank, and members can save a replacement name.
 
 ## Block and report
 Phase 9 builds these and adds them to the card. Do not show buttons that do nothing. Both must exist before a pilot release.
@@ -162,11 +162,11 @@ Each step is a separate change.
 | 1 | List API gaps (implemented) | Retrieval tests pass in both languages |
 | 2 | Contact history and incoming limit rules (implemented) | A and B can still see each other after A's request |
 | 3 | Pass and save API (implemented) | Decision and lock tests pass |
-| 4 | Typed client and page with pass and save (implemented; browser verification pending) | All page states work by hand |
+| 4 | Typed client and page with pass and save (implemented; browser checks passed) | All page states work by hand |
 | 5 | Interest API (implemented, disabled); interest button deferred until Phase 7 | Limit and simultaneous-request tests pass; do not enable before Phase 7 |
-| 6 | Compact card, protected photos, and details modal | Only the owner of a safe item can load its details and photos; schema update required |
+| 6 | Compact card, protected photos, and details modal | Only the owner of a safe item can load its details and photos; confirm the target database schema is current |
 
-The modal's Enter, Tab, Shift+Tab, Escape, and focus-return behavior was checked in headless Edge. Other page states still need manual browser verification.
+The modal's Enter, Tab, Shift+Tab, Escape, and focus-return behavior was checked in headless Edge. The user confirmed that the remaining browser checks passed on 2026-12-30.
 
 To try it locally, set `Matching:StartRecommendationWorkerAtLaunch` to `true` so batches are created.
 
@@ -186,7 +186,7 @@ Use PostgreSQL Testcontainers, plus at least a few full HTTP tests so routing, s
 - A member at the incoming threshold can still see cards and return interest; their batch generation resumes when the count falls below the threshold.
 - Responses contain no scores, emails, answers, candidate IDs, storage keys, or private reasons.
 
-The existing test project renders basic page states in English and French. Browser and keyboard interaction checks are still needed.
+The existing test project renders basic page states in English and French. The user confirmed that browser checks passed on 2026-12-30.
 
 ## Decisions needed
 
